@@ -109,6 +109,8 @@ static int64_t audio_delay_alac = 0;
 static int64_t audio_delay_aac = 0;
 static bool relaunch_video = false;
 static bool reset_loop = false;
+/* a relaunch that only swaps the video renderer for mirroring: audio already streaming must survive it */
+static bool relaunch_keeps_audio = false;
 static unsigned int open_connections= 0;
 static std::string videosink = "autovideosink";
 static std::string videosink_options = "";
@@ -2688,6 +2690,35 @@ extern "C" void video_reset(void *cls, reset_type_t type) {
     reset_loop = true;
 }
 
+/* Leaving an HLS video early needs the same reset as reaching its end (HLS_EOS). The main
+   loop runs it, as at the end of a video, because its watches use the renderer; the
+   mirroring thread waits for it (see video_set_codec_and_size). The reset runs under the
+   mutex, so a wait that times out cannot return while the renderer is half re-created. */
+static GMutex hls_reset_mutex;
+static GCond hls_reset_cond;
+static bool hls_reset_wanted = false;   /* cleared when the mirroring thread stops waiting */
+static bool hls_reset_done = false;
+
+/* bounds the wait: the main loop may itself be waiting for the mirroring thread */
+#define HLS_RESET_WAIT_SECONDS 5
+
+static gboolean hls_reset_callback(gpointer data) {
+    g_mutex_lock(&hls_reset_mutex);
+    if (hls_reset_wanted) {
+        /* checked again: the video may have ended meanwhile (HLS_EOS reset already run) */
+        if (video_renderer_is_hls()) {
+            url.erase();
+            video_reset(NULL, RESET_TYPE_HLS_EOS);
+            /* the client restarts its audio as mirroring resumes, often just before this */
+            relaunch_keeps_audio = true;
+        }
+        hls_reset_done = true;
+        g_cond_signal(&hls_reset_cond);
+    }
+    g_mutex_unlock(&hls_reset_mutex);
+    return G_SOURCE_REMOVE;
+}
+
 extern "C" int video_set_codec_and_size(void *cls, video_codec_t codec, unsigned short width_source,
                                         unsigned short height_source, unsigned short x_offset,
                                         unsigned short y_offset, unsigned short width, unsigned short height) {
@@ -2705,6 +2736,26 @@ extern "C" int video_set_codec_and_size(void *cls, video_codec_t codec, unsigned
     geom.y_offset = (int) y_offset;
     geom.width = (int) width;
     geom.height = (int) height;
+    if (video_renderer_is_hls()) {
+        /* Mirroring has resumed with the renderer still in HLS mode: the client left the
+           video early (playlistRemove, /stop, or neither), so no HLS_EOS reset ran, and
+           g_assert(!hls_video) in video_renderer_choose_codec_and_size() would abort. */
+        LOGI("mirroring resumed with the video renderer still in HLS mode: resetting it for mirroring");
+        g_mutex_lock(&hls_reset_mutex);
+        hls_reset_wanted = true;
+        hls_reset_done = false;
+        g_idle_add(hls_reset_callback, NULL);  /* not g_main_context_invoke: it may run here */
+        gint64 end_time = g_get_monotonic_time() + HLS_RESET_WAIT_SECONDS * G_TIME_SPAN_SECOND;
+        while (!hls_reset_done && g_cond_wait_until(&hls_reset_cond, &hls_reset_mutex, end_time)) {
+        }
+        bool done = hls_reset_done;
+        hls_reset_wanted = false;  /* a callback that has not started yet will do nothing */
+        g_mutex_unlock(&hls_reset_mutex);
+        if (!done) {
+            LOGE("video renderer was not reset for mirroring within %d seconds", HLS_RESET_WAIT_SECONDS);
+            return -1;
+        }
+    }
     return video_renderer_choose_codec_and_size(false, video_is_h265, &geom);
 }
 
@@ -3812,7 +3863,7 @@ int main (int argc, char *argv[]) {
         if (reset_httpd) {
             raop_stop_httpd(raop);
         }
-        if (use_audio) {
+        if (use_audio && !relaunch_keeps_audio) {
             audio_renderer_stop();
         }
         if (use_video && (close_window || preserve_connections || full_video_reset)) {
@@ -3834,9 +3885,10 @@ int main (int argc, char *argv[]) {
             raop_start_httpd(raop, &port);
             raop_set_port(raop, port);
         }
-        if (mux_to_file) {
+        if (mux_to_file && !relaunch_keeps_audio) {
             mux_renderer_stop();
         }
+        relaunch_keeps_audio = false;
         goto reconnect;
     } else {
         LOGI("Stopping RAOP Server...");
