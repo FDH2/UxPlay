@@ -29,6 +29,12 @@
 #include "logger.h"
 #include "utils.h"
 
+#if defined(WIN32)
+#define poll WSAPoll
+#else
+#include <poll.h>
+#endif
+
 static const char *typename[] = {
     [CONNECTION_TYPE_UNKNOWN] = "Unknown",
     [CONNECTION_TYPE_RAOP]    = "RAOP",
@@ -371,9 +377,7 @@ httpd_thread(void *arg)
     assert(httpd);
 
     while (1) {
-        fd_set rfds;
-        struct timeval tv;
-        int nfds = 0;
+        struct pollfd poll_fds[MAX_CONNECTIONS + 2];
         int nfds_set = 0;
         time_t now = time(NULL);
 
@@ -384,34 +388,24 @@ httpd_thread(void *arg)
         }
         MUTEX_UNLOCK(httpd->run_mutex);
 
-        /* Set timeout value to 5ms */
-        tv.tv_sec = 1;
-        tv.tv_usec = 5000;
-
-        /* Get the correct nfds value and set rfds */
-        FD_ZERO(&rfds);
-        if (httpd->open_connections < httpd->max_connections) {
-            if (httpd->server_fd4 != -1) {
-                FD_SET(httpd->server_fd4, &rfds);
-                if (nfds <= httpd->server_fd4) {
-                    nfds = httpd->server_fd4+1;
-                }
-            }
-            if (httpd->server_fd6 != -1) {
-                FD_SET(httpd->server_fd6, &rfds);
-                if (nfds <= httpd->server_fd6) {
-                    nfds = httpd->server_fd6+1;
-                }
-            }
-        }
+        /* poll() handles high-numbered sockets without the FD_SETSIZE limit. */
+        poll_fds[0] = (struct pollfd) {
+            .fd = httpd->open_connections < httpd->max_connections ? httpd->server_fd4 : -1,
+            .events = POLLIN,
+        };
+        poll_fds[1] = (struct pollfd) {
+            .fd = httpd->open_connections < httpd->max_connections ? httpd->server_fd6 : -1,
+            .events = POLLIN,
+        };
         for (int i = 0; i < httpd->max_connections; i++) {
-            int socket_fd;
             http_connection_t *connection = &httpd->connections[i];
             if (!connection->connected) {
+                poll_fds[i + 2] = (struct pollfd) { .fd = -1, .events = POLLIN };
                 continue;
             }
             if (connection->pending_remove) {
                 httpd_remove_connection(httpd, connection, 0);
+                poll_fds[i + 2] = (struct pollfd) { .fd = -1, .events = POLLIN };
                 continue;
             }
             if (now - connection->last_active > timeout_limit) {
@@ -419,28 +413,33 @@ httpd_thread(void *arg)
                            "httpd closing dead connection on socket %d after timeout_limit = %d seconds of inactivity",
                             connection->socket_fd, timeout_limit);
                 httpd_remove_connection(httpd, connection, 0);
+                poll_fds[i + 2] = (struct pollfd) { .fd = -1, .events = POLLIN };
                 continue;
             }
-            socket_fd = connection->socket_fd;
-            FD_SET(socket_fd, &rfds);
-            if (nfds <= socket_fd) {
-                nfds = socket_fd + 1;
-            }
+            poll_fds[i + 2] = (struct pollfd) {
+                .fd = connection->socket_fd,
+                .events = POLLIN,
+            };
         }
 
-        nfds_set = select(nfds, &rfds, NULL, NULL, &tv);
+        nfds_set = poll(poll_fds, httpd->max_connections + 2, 1005);
         if (nfds_set == 0) {
             /* Timeout happened */
             continue;
         } else if (nfds_set == -1) {
             int sock_err = SOCKET_GET_ERROR();
             logger_log(httpd->logger, LOGGER_ERR,
-                       "httpd error in select: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                       "httpd error in poll: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+            break;
+        }
+
+        if ((poll_fds[0].revents | poll_fds[1].revents) & (POLLERR | POLLHUP | POLLNVAL)) {
+            logger_log(httpd->logger, LOGGER_ERR, "httpd listener poll reported an invalid socket state");
             break;
         }
 
         if (httpd->open_connections < httpd->max_connections &&
-            httpd->server_fd4 != -1 && FD_ISSET(httpd->server_fd4, &rfds)) {
+            httpd->server_fd4 != -1 && (poll_fds[0].revents & POLLIN)) {
             int ret = httpd_accept_connection(httpd, httpd->server_fd4, 0);
             if (ret == -1) {
                 logger_log(httpd->logger, LOGGER_ERR, "httpd error in accept ipv4");
@@ -450,7 +449,7 @@ httpd_thread(void *arg)
             }
         }
         if (httpd->open_connections < httpd->max_connections &&
-            httpd->server_fd6 != -1 && FD_ISSET(httpd->server_fd6, &rfds)) {
+            httpd->server_fd6 != -1 && (poll_fds[1].revents & POLLIN)) {
             int ret = httpd_accept_connection(httpd, httpd->server_fd6, 1);
             if (ret == -1) {
                 logger_log(httpd->logger, LOGGER_ERR, "httpd error in accept ipv6");
@@ -466,7 +465,7 @@ httpd_thread(void *arg)
             if (!connection->connected) {
                 continue;
             }
-            if (!FD_ISSET(connection->socket_fd, &rfds)) {
+            if (!(poll_fds[i + 2].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
                 continue;
             }
             /* If not in the middle of request, allocate one */
@@ -486,7 +485,7 @@ httpd_thread(void *arg)
                     if (!connection->connected || !connection->socket_fd) {
                         continue;
                     }
-                    if (!FD_ISSET(connection->socket_fd, &rfds)) {
+                    if (!(poll_fds[i + 2].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
                         logger_log(httpd->logger, LOGGER_DEBUG, "connection %d type %d socket %d  conn %p %s", i,
                                    connection->type, connection->socket_fd,
                                    connection->user_data, typename [connection->type]);
