@@ -33,6 +33,12 @@
 #include "stream.h"
 #include "utils.h"
 
+#if defined(WIN32)
+#define poll WSAPoll
+#else
+#include <poll.h>
+#endif
+
 #define NO_FLUSH (-42)
 
 #define SECOND_IN_NSECS 1000000000
@@ -435,39 +441,33 @@ raop_rtp_thread_udp(void *arg)
     }
     
     while(1) {
-        fd_set rfds;
-        struct timeval tv;
          /* Check if we are still running and process callbacks */
         if (raop_rtp_process_events(raop_rtp, NULL)) {
             break;
         }
 
-        /* Set timeout value to 5ms */
-        tv.tv_sec = 0;
-        tv.tv_usec = 5000;
-
-        /* Get the correct nfds value */
-        int nfds = raop_rtp->csock+1;
-        if (raop_rtp->dsock >= nfds)
-            nfds = raop_rtp->dsock+1;
-
-        /* Set rfds and call select */
-        FD_ZERO(&rfds);
-        FD_SET(raop_rtp->csock, &rfds);
-        FD_SET(raop_rtp->dsock, &rfds);
-
-        int ret = select(nfds, &rfds, NULL, NULL, &tv);
+        /* poll() handles high-numbered sockets without the FD_SETSIZE limit. */
+        struct pollfd poll_fds[2] = {
+            { .fd = raop_rtp->csock, .events = POLLIN },
+            { .fd = raop_rtp->dsock, .events = POLLIN },
+        };
+        int ret = poll(poll_fds, 2, 5);
         if (ret == 0) {
             /* Timeout happened */
             continue;
         } else if (ret == -1) {
             int sock_err = SOCKET_GET_ERROR();
             logger_log(raop_rtp->logger, LOGGER_ERR,
-                       "raop_rtp error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                       "raop_rtp error in poll %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
             break;
         }
 
-        if (FD_ISSET(raop_rtp->csock, &rfds)) {
+        if ((poll_fds[0].revents | poll_fds[1].revents) & POLLNVAL) {
+            logger_log(raop_rtp->logger, LOGGER_ERR, "raop_rtp poll reported an invalid socket");
+            break;
+        }
+
+        if (poll_fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
             if (got_remote_control_saddr== false) {
                 saddrlen = sizeof(saddr);
                 packetlen = recvfrom(raop_rtp->csock, (char *) packet, sizeof(packet), 0,
@@ -583,7 +583,7 @@ raop_rtp_thread_udp(void *arg)
          * so its dequeuing should be delayed until the first rtp sync has occurred */
 
 
-        if (FD_ISSET(raop_rtp->dsock, &rfds)) {
+        if (poll_fds[1].revents & (POLLIN | POLLERR | POLLHUP)) {
             if (!raop_rtp->initial_sync && !video_arrival_offset) {
                 video_arrival_offset = raop_ntp_get_video_arrival_offset(raop_rtp->ntp);
             }

@@ -34,6 +34,12 @@
 #include "utils.h"
 #include "plist/plist.h"
 
+#if defined(WIN32)
+#define poll WSAPoll
+#else
+#include <poll.h>
+#endif
+
 #ifdef _WIN32
 #define CAST (char *)
 /* are these keepalive settings for WIN32 correct? */
@@ -200,8 +206,6 @@ raop_rtp_mirror_thread(void *arg)
     bool first_packet = true;
     
     while (1) {
-        fd_set rfds;
-        struct timeval tv;
         MUTEX_LOCK(raop_rtp_mirror->run_mutex);
         if (!raop_rtp_mirror->running) {
             MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
@@ -210,34 +214,30 @@ raop_rtp_mirror_thread(void *arg)
         }
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
 
-        /* Set timeout valu to 5ms */
-        tv.tv_sec = 0;
-        tv.tv_usec = 5000;
-
-        /* Get the correct nfds value and set rfds */
-        FD_ZERO(&rfds);
-        int nfds = 0;
-        if (stream_fd == -1) {
-            FD_SET(raop_rtp_mirror->mirror_data_sock, &rfds);
-            nfds = raop_rtp_mirror->mirror_data_sock+1;
-        } else {
-            FD_SET(stream_fd, &rfds);
-            nfds = stream_fd+1;
-        }
-        int ret = select(nfds, &rfds, NULL, NULL, &tv);
+        /* poll() handles high-numbered sockets without the FD_SETSIZE limit. */
+        struct pollfd poll_fd = {
+            .fd = stream_fd == -1 ? raop_rtp_mirror->mirror_data_sock : stream_fd,
+            .events = POLLIN,
+        };
+        int ret = poll(&poll_fd, 1, 5);
         if (ret == 0) {
             /* Timeout happened */
             continue;
         } else if (ret == -1) {
             int sock_err = SOCKET_GET_ERROR();
             logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
-                       "raop_rtp_mirror error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                       "raop_rtp_mirror error in poll %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+            break;
+        }
+
+        if (poll_fd.revents & POLLNVAL) {
+            logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror poll reported an invalid socket");
             break;
         }
 
         if (stream_fd == -1 &&
 	    (raop_rtp_mirror && raop_rtp_mirror->mirror_data_sock >= 0) &&
-            FD_ISSET(raop_rtp_mirror->mirror_data_sock, &rfds)) {
+            (poll_fd.revents & (POLLIN | POLLERR | POLLHUP))) {
             struct sockaddr_storage saddr;
             socklen_t saddrlen = 0;
             logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror accepting client");
@@ -291,7 +291,7 @@ raop_rtp_mirror_thread(void *arg)
             readstart = 0;
         }
 
-        if (stream_fd != -1 && FD_ISSET(stream_fd, &rfds)) {
+        if (stream_fd != -1 && (poll_fd.revents & (POLLIN | POLLERR | POLLHUP))) {
 
             // The first 128 bytes are some kind of header for the payload that follows
             while (payload == NULL && readstart < 128) {
@@ -304,7 +304,6 @@ raop_rtp_mirror_thread(void *arg)
             if (payload == NULL && ret == 0) {
                 logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
                            "raop_rtp_mirror tcp socket was closed by client (recv returned 0); got %d bytes of 128 byte header",readstart);
-                FD_CLR(stream_fd, &rfds);
                 stream_fd = -1;
                 continue;
             } else if (payload == NULL && ret == -1) {
