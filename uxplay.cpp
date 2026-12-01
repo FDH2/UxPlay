@@ -2869,8 +2869,10 @@ extern "C" void video_process (void *cls, raop_ntp_t *ntp, video_decode_struct *
         }
         int count = 0;
         uint64_t pts_mismatch = 0;
+        uint64_t ntp_time_remote_orig = data->ntp_time_remote;
         do {
-            data->ntp_time_remote = data->ntp_time_remote + remote_clock_offset;
+            /* apply the (possibly adjusted) offset to the original remote time on every pass */
+            data->ntp_time_remote = ntp_time_remote_orig + remote_clock_offset;
             pts_mismatch = video_renderer_render_buffer(data->data, &(data->data_len), &(data->nal_count), &(data->ntp_time_remote));
             if (pts_mismatch) {
                 LOGI("adjust timestamps by %8.6f secs", (double) pts_mismatch / SECOND_IN_NSECS);
