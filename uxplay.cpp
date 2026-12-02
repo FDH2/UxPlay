@@ -2715,9 +2715,20 @@ static hls_reset_state_t hls_reset_state = HLS_RESET_NONE;
 static bool hls_reset_server_stopping = false;
 
 static gboolean hls_reset_callback(gpointer data) {
+    bool reset = false;
     g_mutex_lock(&hls_reset_mutex);
-    /* checked again: the video may have ended meanwhile (HLS_EOS reset already run) */
-    bool reset = (hls_reset_state == HLS_RESET_REQUESTED && video_renderer_is_hls());
+    if (hls_reset_state == HLS_RESET_REQUESTED) {
+        if (video_renderer_is_hls()) {
+            reset = true;
+        } else if (!reset_loop) {
+            /* The video ended (HLS_EOS reset) and main_loop() restarted for mirroring
+               between the mirroring thread's check and its request: this main loop
+               already watches the mirror renderers. */
+            hls_reset_state = HLS_RESET_DONE;
+            g_cond_signal(&hls_reset_cond);
+        }
+        /* otherwise the video ended and main_loop()'s restart, still to come, ends the wait */
+    }
     g_mutex_unlock(&hls_reset_mutex);
     if (reset) {
         url.erase();
