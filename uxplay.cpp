@@ -822,6 +822,7 @@ static gboolean dnssd_socket_callback(BONJOUR_SOURCE, GIOCondition condition, gp
 
 #define MAX_VIDEO_RENDERERS 3
 #define MAX_AUDIO_RENDERERS 2
+static void hls_reset_on_main_loop_start(bool hls_mode);
 static void main_loop()  {
     guint gst_video_bus_watch_id[MAX_VIDEO_RENDERERS] = { 0 };
     guint gst_audio_bus_watch_id[MAX_AUDIO_RENDERERS] = { 0 };
@@ -836,7 +837,8 @@ static void main_loop()  {
     if (use_video) {
         n_video_renderers = 1;
         relaunch_video = true;
-        if (url.empty()) {
+        bool hls_mode = !url.empty();
+        if (!hls_mode) {
             if (h265_support) {
                 n_video_renderers++;
             }
@@ -856,6 +858,7 @@ static void main_loop()  {
         for (int i = 0; i < n_video_renderers; i++) {
             gst_video_bus_watch_id[i] = (guint) video_renderer_listen((void *)loop, i);
         }
+        hls_reset_on_main_loop_start(hls_mode);
     }
     if (use_audio) {
         rtptime_start = 0;
@@ -2691,32 +2694,61 @@ extern "C" void video_reset(void *cls, reset_type_t type) {
 }
 
 /* Leaving an HLS video early needs the same reset as reaching its end (HLS_EOS). The main
-   loop runs it, as at the end of a video, because its watches use the renderer; the
-   mirroring thread waits for it (see video_set_codec_and_size). The reset runs under the
-   mutex, so a wait that times out cannot return while the renderer is half re-created. */
+   loop runs it, as at the end of a video, because its watches use the renderer. The
+   mirroring thread that finds the renderer still in HLS mode waits for it in
+   video_set_codec_and_size(), until main_loop() has restarted and watches the rebuilt
+   mirror renderers: choosing the codec frees the renderers the stream does not use, and
+   main_loop() asserts that each renderer it watches exists. */
+typedef enum {
+    HLS_RESET_NONE,       /* no mirroring thread is waiting */
+    HLS_RESET_REQUESTED,  /* a mirroring thread waits for the reset and main_loop()'s restart */
+    HLS_RESET_DONE,       /* main_loop() has restarted for mirroring: the codec can be chosen */
+    HLS_RESET_CANCELLED   /* the server is stopping, or the client has started another HLS video */
+} hls_reset_state_t;
+
 static GMutex hls_reset_mutex;
 static GCond hls_reset_cond;
-static bool hls_reset_wanted = false;   /* cleared when the mirroring thread stops waiting */
-static bool hls_reset_done = false;
+static hls_reset_state_t hls_reset_state = HLS_RESET_NONE;
 
-/* bounds the wait: the main loop may itself be waiting for the mirroring thread */
-#define HLS_RESET_WAIT_SECONDS 5
+/* Set while main() stops the server, which joins its threads (the mirroring thread among
+   them) while the main loop is not running: a wait that began then could never be served. */
+static bool hls_reset_server_stopping = false;
 
 static gboolean hls_reset_callback(gpointer data) {
     g_mutex_lock(&hls_reset_mutex);
-    if (hls_reset_wanted) {
-        /* checked again: the video may have ended meanwhile (HLS_EOS reset already run) */
-        if (video_renderer_is_hls()) {
-            url.erase();
-            video_reset(NULL, RESET_TYPE_HLS_EOS);
-            /* the client restarts its audio as mirroring resumes, often just before this */
-            relaunch_keeps_audio = true;
-        }
-        hls_reset_done = true;
+    /* checked again: the video may have ended meanwhile (HLS_EOS reset already run) */
+    bool reset = (hls_reset_state == HLS_RESET_REQUESTED && video_renderer_is_hls());
+    g_mutex_unlock(&hls_reset_mutex);
+    if (reset) {
+        url.erase();
+        video_reset(NULL, RESET_TYPE_HLS_EOS);
+        /* the client restarts its audio as mirroring resumes, often just before this */
+        relaunch_keeps_audio = true;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* main_loop() calls this once it watches its video renderers; hls_mode: it plays an HLS video */
+static void hls_reset_on_main_loop_start(bool hls_mode) {
+    g_mutex_lock(&hls_reset_mutex);
+    /* a restart that came before hls_reset_callback ran (the renderer is still in HLS mode)
+       leaves the wait to the restart that the callback's reset causes */
+    if (hls_reset_state == HLS_RESET_REQUESTED && (hls_mode || !video_renderer_is_hls())) {
+        hls_reset_state = (hls_mode ? HLS_RESET_CANCELLED : HLS_RESET_DONE);
         g_cond_signal(&hls_reset_cond);
     }
     g_mutex_unlock(&hls_reset_mutex);
-    return G_SOURCE_REMOVE;
+}
+
+/* main() calls this with true before it stops the server, and with false once it has restarted it */
+static void hls_reset_set_server_stopping(bool stopping) {
+    g_mutex_lock(&hls_reset_mutex);
+    hls_reset_server_stopping = stopping;
+    if (stopping && hls_reset_state == HLS_RESET_REQUESTED) {
+        hls_reset_state = HLS_RESET_CANCELLED;
+        g_cond_signal(&hls_reset_cond);
+    }
+    g_mutex_unlock(&hls_reset_mutex);
 }
 
 extern "C" int video_set_codec_and_size(void *cls, video_codec_t codec, unsigned short width_source,
@@ -2742,18 +2774,26 @@ extern "C" int video_set_codec_and_size(void *cls, video_codec_t codec, unsigned
            g_assert(!hls_video) in video_renderer_choose_codec_and_size() would abort. */
         LOGI("mirroring resumed with the video renderer still in HLS mode: resetting it for mirroring");
         g_mutex_lock(&hls_reset_mutex);
-        hls_reset_wanted = true;
-        hls_reset_done = false;
-        g_idle_add(hls_reset_callback, NULL);  /* not g_main_context_invoke: it may run here */
-        gint64 end_time = g_get_monotonic_time() + HLS_RESET_WAIT_SECONDS * G_TIME_SPAN_SECOND;
-        while (!hls_reset_done && g_cond_wait_until(&hls_reset_cond, &hls_reset_mutex, end_time)) {
+        if (!hls_reset_server_stopping) {
+            hls_reset_state = HLS_RESET_REQUESTED;
+            g_idle_add(hls_reset_callback, NULL);  /* not g_main_context_invoke: it may run here */
+            /* No timeout. The main thread joins this thread only when it stops the server,
+               and cancels the wait first; any other thread that joins it (the HTTP server's,
+               on TEARDOWN) leaves the main thread free to end the wait. A slow main loop
+               only delays the reset. */
+            while (hls_reset_state == HLS_RESET_REQUESTED) {
+                g_cond_wait(&hls_reset_cond, &hls_reset_mutex);
+            }
         }
-        bool done = hls_reset_done;
-        hls_reset_wanted = false;  /* a callback that has not started yet will do nothing */
+        bool done = (hls_reset_state == HLS_RESET_DONE);
+        hls_reset_state = HLS_RESET_NONE;
         g_mutex_unlock(&hls_reset_mutex);
         if (!done) {
-            LOGE("video renderer was not reset for mirroring within %d seconds", HLS_RESET_WAIT_SECONDS);
-            return -1;
+            /* 0, not -1: -1 has this thread report a lost connection when it ends, which
+               restarts the server (dropping the client's new video) or, at shutdown, logs a
+               false error */
+            LOGI("video renderer not reset for mirroring: the server is stopping, or another HLS video has started");
+            return 0;
         }
     }
     return video_renderer_choose_codec_and_size(false, video_is_h265, &geom);
@@ -3861,6 +3901,7 @@ int main (int argc, char *argv[]) {
     main_loop();
     if (relaunch_video) {
         if (reset_httpd) {
+            hls_reset_set_server_stopping(true);
             raop_stop_httpd(raop);
         }
         if (use_audio && !relaunch_keeps_audio) {
@@ -3884,6 +3925,7 @@ int main (int argc, char *argv[]) {
             unsigned short port = raop_get_port(raop);
             raop_start_httpd(raop, &port);
             raop_set_port(raop, port);
+            hls_reset_set_server_stopping(false);
         }
         if (mux_to_file && !relaunch_keeps_audio) {
             mux_renderer_stop();
@@ -3892,6 +3934,7 @@ int main (int argc, char *argv[]) {
         goto reconnect;
     } else {
         LOGI("Stopping RAOP Server...");
+        hls_reset_set_server_stopping(true);
         stop_raop_server();
         stop_dnssd();
     }
