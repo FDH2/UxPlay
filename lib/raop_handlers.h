@@ -729,7 +729,7 @@ raop_handler_setup(raop_conn_t *conn,
     unsigned char aesiv[AES_IV_SIZE] = { 0 };
     unsigned char eaeskey[EKEY_SIZE] = { 0 };
     unsigned char aeskey[AES_KEY_SIZE] = { 0 };	
-
+    
     raop_t *raop = conn->raop;
     const char *dacp_id = NULL;
     const char *active_remote_header = NULL;
@@ -770,7 +770,13 @@ raop_handler_setup(raop_conn_t *conn,
         plist_t req_deviceid_node = plist_dict_get_item(req_root_node, "deviceID");
         plist_get_string_val(req_deviceid_node, &deviceID);  
 
-        if (!raop_handler_authorize(conn, request, response, deviceID)) {
+        bool must_authorize = false;
+        if (raop->callbacks.passwd) {
+            int len = 0;
+            raop->callbacks.passwd(raop->callbacks.cls, &len);
+            must_authorize = (len && len != -2);
+        }
+        if (must_authorize && !raop_handler_authorize(conn, request, response, deviceID)) {
             plist_free(req_root_node);
             plist_free(res_root_node);
             plist_mem_free(deviceID);
