@@ -62,6 +62,9 @@
 #define TCP_KEEPIDLE SO_KEEPALIVE
 #endif
 
+/* Largest video payload accepted from a client (a 4K/8K intra frame is a few MiB). */
+#define MIRROR_MAX_PAYLOAD_SIZE (32 * 1024 * 1024)
+
 //struct h264codec_s {
 //    unsigned char compatibility;
 //    short pps_size;
@@ -362,12 +365,21 @@ raop_rtp_mirror_thread(void *arg)
             /* "streaming report" packets have no timestamp in packet[8:15] */
 
             if (payload == NULL) {
-                payload = malloc(payload_size);
-                if (!payload) {
-                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,"raop_rtp_mirror: Memory allocation failed (payload_out)");
-                    exit(1);
+                /* payload_size comes straight from the client: a negative value or an
+                 * absurd one would be a huge (or NULL) allocation, so drop the connection. */
+                if (payload_size < 0 || payload_size > MIRROR_MAX_PAYLOAD_SIZE) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                               "raop_rtp_mirror: invalid payload size %d, dropping connection", payload_size);
+                    conn_reset = true;
+                    break;
                 }
-		
+                payload = malloc(payload_size ? payload_size : 1);
+                if (!payload) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                               "raop_rtp_mirror: could not allocate %d bytes for the payload", payload_size);
+                    conn_reset = true;
+                    break;
+                }
                 readstart = 0;
             }
 
@@ -614,6 +626,11 @@ raop_rtp_mirror_thread(void *arg)
                 /* test for a H265 VPS/SPS/PPS */
                 unsigned char hvc1[] = { 0x68, 0x76, 0x63, 0x31 };
 
+                if (payload_size < 8) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror: type 0x01 payload too short (%d)", payload_size);
+                    /* ignore this packet */
+                    break;
+                }
                 if (!memcmp(payload + 4, hvc1, 4)) {
                     /* hvc1 HECV detected */
                     if (codec == VIDEO_CODEC_UNKNOWN) {
@@ -639,6 +656,14 @@ raop_rtp_mirror_thread(void *arg)
                     unsigned char pps_start_code[] = { 0xa2, 0x00, 0x01, 0x00 };
 
                     unsigned char * ptr = payload + 0x75;
+                    const unsigned char *payload_end = payload + payload_size;
+                    /* every VPS/SPS/PPS record is a 5-byte header plus its data; the sizes
+                     * come from the client, so none may reach past the payload */
+                    if (payload_size < 0x75 + 5) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "HEVC VPS/SPS/PPS payload too short (%d)", payload_size);
+                        /* ignore this packet */
+                        break;
+                    }
  
                     if (memcmp(ptr, vps_start_code, 4)) {
                         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "non-conforming HEVC VPS/SPS/PPS payload (VPS)");
@@ -647,6 +672,11 @@ raop_rtp_mirror_thread(void *arg)
                     }
                     short vps_size = byteutils_get_short_be(ptr, 3);
                     ptr += 5;
+                    if (vps_size < 0 || payload_end - ptr < (long) vps_size + 5) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "HEVC VPS size %d does not fit the payload", vps_size);
+                        /* ignore this packet */
+                        break;
+                    }
                     unsigned char *vps = ptr;
                     if (logger_debug) {
                         char *str = utils_data_to_string(vps, vps_size, 16);
@@ -661,6 +691,11 @@ raop_rtp_mirror_thread(void *arg)
                     }
                     short sps_size = byteutils_get_short_be(ptr, 3);
                     ptr += 5;
+                    if (sps_size < 0 || payload_end - ptr < (long) sps_size + 5) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "HEVC SPS size %d does not fit the payload", sps_size);
+                        /* ignore this packet */
+                        break;
+                    }
                     unsigned char *sps = ptr;
                     if (logger_debug) {
                         char *str = utils_data_to_string(sps, sps_size, 16);
@@ -675,6 +710,11 @@ raop_rtp_mirror_thread(void *arg)
                     }
                     short pps_size = byteutils_get_short_be(ptr, 3);
                     ptr += 5;
+                    if (pps_size < 0 || payload_end - ptr < (long) pps_size) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "HEVC PPS size %d does not fit the payload", pps_size);
+                        /* ignore this packet */
+                        break;
+                    }
                     unsigned char *pps = ptr;
                     if (logger_debug) {
                         char *str = utils_data_to_string(pps, pps_size, 16);
@@ -723,9 +763,25 @@ raop_rtp_mirror_thread(void *arg)
                         conn_reset = true;
                         break;
                     }
+                    /* sizes come from the client: both NALs must lie inside the payload */
+                    if (payload_size < 11) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "H264 SPS/PPS payload too short (%d)", payload_size);
+                        /* ignore this packet */
+                        break;
+                    }
                     short sps_size = byteutils_get_short_be(payload,6);
+                    if (sps_size < 0 || (long) sps_size + 11 > payload_size) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "H264 SPS size %d does not fit the payload (%d)", sps_size, payload_size);
+                        /* ignore this packet */
+                        break;
+                    }
                     unsigned char *sequence_parameter_set = payload + 8;
                     short pps_size = byteutils_get_short_be(payload, sps_size + 9);
+                    if (pps_size < 0 || (long) sps_size + 11 + pps_size > payload_size) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "H264 PPS size %d does not fit the payload (%d)", pps_size, payload_size);
+                        /* ignore this packet */
+                        break;
+                    }
                     unsigned char *picture_parameter_set = payload + sps_size + 11;
                     int data_size = 6;
                     if (logger_debug) {
