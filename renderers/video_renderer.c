@@ -1218,6 +1218,10 @@ bool video_renderer_eos_watch() {
     return false; 
 }
 
+bool video_renderer_is_hls() {
+    return hls_video;
+}
+
 void video_renderer_hls_set_volume(double volume) {
     if (!renderer || strcmp(renderer->codec, hls)) {
        return;
