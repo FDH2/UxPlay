@@ -1009,6 +1009,7 @@ raop_handler_setup(raop_conn_t *conn,
                            " key and iv): %llu", stream_connection_id);
 
                 if (conn->raop_rtp_mirror) {
+                    raop_rtp_mirror_stop(conn->raop_rtp_mirror);  //ensure any prior mirror thread has closed
                     raop_rtp_mirror_init_aes(conn->raop_rtp_mirror, &stream_connection_id);
                     raop_rtp_mirror_start(conn->raop_rtp_mirror, &dport, raop->clientFPSdata);
                     logger_log(raop->logger, LOGGER_DEBUG, "Mirroring initialized successfully");
