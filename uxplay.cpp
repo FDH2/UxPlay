@@ -2263,6 +2263,9 @@ static void parse_arguments (int argc, char *argv[]) {
 
 static void process_metadata(int count, const char *dmap_tag, const unsigned char* metadata, int datalen, std::string *metadata_text) {
     int dmap_type = 0;
+    if (datalen < 0) {
+        return;
+    }
     /* DMAP metadata items can be strings (dmap_type = 9); other types are byte, short, int, long, date, and list.  *
      * The DMAP item begins with a 4-character (4-letter) "dmap_tag" string that identifies the type.               */
 
@@ -2383,7 +2386,7 @@ static void process_metadata(int count, const char *dmap_tag, const unsigned cha
     if (dmap_type == 9) {
         char *str = (char *) calloc(datalen + 1, sizeof(char));
         if (!str) {
-            printf("Memeory allocation failure (str)\n");
+            printf("Memory allocation failure (str)\n");
             exit(1);
         }
         memcpy(str, metadata, datalen);
@@ -3062,6 +3065,11 @@ extern "C" void audio_set_metadata(void *cls, const void *buffer, int buflen) {
         }
         metadata += 8;
         buflen -= 8;
+        if (datalen > buflen) {
+            LOGE("received metadata with DMAP item [%s] with datalen %d exceeding remaining buffer size %d; discarding",
+                  dmap_tag, datalen, buflen);
+            return;
+        }
         process_metadata(count, (const char *) dmap_tag, metadata, datalen, &metadata_text);
         metadata += datalen;
         buflen -= datalen;
