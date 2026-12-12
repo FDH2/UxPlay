@@ -390,8 +390,9 @@ void audio_renderer_flush() {
 }
 
 void audio_renderer_destroy() {
-    audio_renderer_stop();
     for (int i = 0; i < NFORMATS ; i++ ) {
+        renderer = renderer_type[i];
+        audio_renderer_stop();
         gst_object_unref (renderer_type[i]->bus);
         renderer_type[i]->bus = NULL;
         gst_object_unref (renderer_type[i]->volume);
