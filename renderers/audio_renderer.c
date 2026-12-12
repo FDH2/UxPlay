@@ -342,25 +342,22 @@ void audio_renderer_render_buffer(unsigned char* data, int *data_len, unsigned s
     gst_buffer_fill(buffer, 0, data, *data_len);
     bool valid = false;
     switch (renderer->ct){
-    case 8: /*AAC-ELD*/
-        switch (data[0]){
-        case 0x8c:
-        case 0x8d:
-        case 0x8e:
-        case 0x80:
-        case 0x81:
-        case 0x82:
-            valid = true;
-            break;          
-        default:
-            valid = false;
-            break;
+    case 8: /*AAC-ELD (44100/2), raw ISO/IEC 14496-3 access units*/
+        /* Top 3 bits (id_syn_ele):
+         *   4 (100xxxxx -> 0x80..0x9F): ID_DSE (Apple AudioToolbox 0x80..0x82, 0x8c..0x8e;
+         *                                       also libfdk-aac active frames 0x81..0x82)
+         *   1 (001xxxxx -> 0x20..0x3F): ID_CPE (standard stereo element)
+         *   0 (000xxxxx -> 0x00..0x1F): ID_SCE (mono / ELDv2 / libfdk-aac silence 0x14)
+         */
+        {
+            unsigned char syn_ele = data[0] >> 5;
+            valid = (syn_ele == 4 || syn_ele == 1 || syn_ele == 0);
         }
         break;
-    case 2: /*ALAC*/
+    case 2: /*ALAC (44100/16/2*/
         valid = (data[0] == 0x20);
         break;
-    case 4:  /*AAC_LC */
+    case 4:  /*AAC_LC (ADTS)*/
         valid = (data[0] == 0xff );
  	break;
     default:
