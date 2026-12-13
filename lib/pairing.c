@@ -65,6 +65,10 @@ struct pairing_session_s {
     srp_t *srp;
 };
 
+bool pairing_verified(pairing_session_t *session) {
+    return (session->status == STATUS_FINISHED);
+}
+
 static int
 derive_key_internal(pairing_session_t *session, const unsigned char *salt, unsigned int saltlen, unsigned char *key, unsigned int keylen)
 {

@@ -729,7 +729,12 @@ raop_handler_setup(raop_conn_t *conn,
     unsigned char aesiv[AES_IV_SIZE] = { 0 };
     unsigned char eaeskey[EKEY_SIZE] = { 0 };
     unsigned char aeskey[AES_KEY_SIZE] = { 0 };	
-    
+
+    if (!pairing_verified(conn->session)) {
+        http_response_init(response, "RTSP/1.0", 401, "Unauthorized");
+        return;
+    }
+
     raop_t *raop = conn->raop;
     const char *dacp_id = NULL;
     const char *active_remote_header = NULL;
@@ -782,6 +787,7 @@ raop_handler_setup(raop_conn_t *conn,
             plist_mem_free(deviceID);
             return;
         }
+
         char *model = NULL;
         char *name = NULL;
         bool admit_client = true;
