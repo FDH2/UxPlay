@@ -128,6 +128,12 @@ typedef struct raop_conn_s raop_conn_t;
 #include "raop_handlers.h"
 #include "http_handlers.h"
 
+static void
+conn_reverse_response(void *ptr) {
+    raop_conn_t *conn = (raop_conn_t *) ptr;
+    raop_reverse_response(conn->raop);
+}
+
 static void *
 conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen, unsigned int zone_id) {
     raop_t *raop = opaque;
@@ -657,6 +663,7 @@ raop_init(raop_callbacks_t *callbacks) {
     raop->lang = NULL;
     raop->lang_subtitles = NULL;
     raop->lang_system = NULL;
+    reverse_queue_init();
     return raop;
 }
 
@@ -694,6 +701,7 @@ raop_init2(raop_t *raop, int nohold, const char *device_id, const char *keyfile)
     httpd_cbs.conn_init = &conn_init;
     httpd_cbs.conn_request = &conn_request;
     httpd_cbs.conn_destroy = &conn_destroy;
+    httpd_cbs.conn_reverse_response = &conn_reverse_response;
 
     /* Initialize the http daemon, (this will take a copy of httpd_cbs) */
     httpd = httpd_init(raop->logger, &httpd_cbs, nohold);
@@ -713,6 +721,7 @@ raop_destroy(raop_t *raop) {
     if (raop) {
         raop_destroy_airplay_video(raop, -1);
         raop_stop_httpd(raop);
+        reverse_queue_destroy();
         pairing_destroy(raop->pairing);
         httpd_destroy(raop->httpd);
         logger_destroy(raop->logger);
@@ -883,6 +892,11 @@ void raop_destroy_airplay_video(raop_t *raop, int id) {
 void raop_handle_eos(raop_t *raop) {
     int id = raop->current_video;
     assert (id >= 0);
+    airplay_video_t *airplay_video = raop->airplay_video[id];
+    if (airplay_video && get_playback_uuid(airplay_video) && get_apple_session_id(airplay_video)) {
+        reverse_video_item_ended(raop, event_session_id > 0 ? event_session_id : 1,
+                                 get_playback_uuid(airplay_video), get_apple_session_id(airplay_video));
+    }
     raop_destroy_airplay_video(raop, id);
     raop->current_video = -1;
     /* reset video without deleting raop->airplay_video */
