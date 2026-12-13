@@ -1238,3 +1238,138 @@ bool gstreamer_decoder_check(const char *decoder) {
     gst_object_unref(factory);
     return true;
 }
+
+/* Show the pairing PIN on screen, as an Apple TV does: until now it was only printed on the terminal,
+   which is not visible when UxPlay runs on a TV box.  It is a small card (never fullscreen, so it does
+   not hide what is on screen; a window manager rule can place it, e.g. in a corner, like a notification),
+   drawn with rsvgoverlay on a transparent background when available, else with textoverlay.  It uses
+   the same video sink and options as the video renderer, except that waylandsink always paints a black
+   background under its video surface, so glimagesink (which can keep the alpha channel) is used instead
+   when available. */
+
+#define PIN_CARD_WIDTH 520
+#define PIN_CARD_HEIGHT 170
+
+static const char pin_card_svg[] =
+    "<svg xmlns='http://www.w3.org/2000/svg' width='520' height='170' viewBox='0 0 520 170'>"
+    "<defs><linearGradient id='bg' x1='0' y1='0' x2='0' y2='1'>"
+    "<stop offset='0' stop-color='#2a2a30' stop-opacity='0.82'/>"
+    "<stop offset='1' stop-color='#141418' stop-opacity='0.82'/>"
+    "</linearGradient></defs>"
+    "<rect x='10' y='10' width='500' height='150' rx='28' fill='url(#bg)' "
+    "stroke='#ffffff' stroke-opacity='0.14' stroke-width='1.5'/>"
+    "<path transform='translate(46,52)' fill='none' stroke='#ffffff' stroke-width='4' "
+    "stroke-linejoin='round' stroke-linecap='round' "
+    "d='M14 46 H6 a6 6 0 0 1 -6 -6 V6 a6 6 0 0 1 6 -6 H62 a6 6 0 0 1 6 6 V40 a6 6 0 0 1 -6 6 H54'/>"
+    "<path d='M80 82 L100 110 H60 Z' fill='#ffffff'/>"
+    "<text x='148' y='64' font-family='Noto Sans, DejaVu Sans, sans-serif' font-size='17' "
+    "font-weight='600' letter-spacing='2.5' fill='#ffffff' fill-opacity='0.62'>AIRPLAY CODE</text>"
+    "<text x='146' y='122' font-family='Noto Sans, DejaVu Sans, sans-serif' font-size='54' "
+    "font-weight='700' letter-spacing='14' fill='#ffffff'>%s</text>"
+    "</svg>";
+
+static GstElement *pin_pipeline = NULL;
+static GMutex pin_mutex;
+
+static void
+destroy_pin_pipeline_locked() {
+    if (pin_pipeline) {
+        gst_element_set_state(pin_pipeline, GST_STATE_NULL);
+        gst_object_unref(pin_pipeline);
+        pin_pipeline = NULL;
+    }
+}
+
+static gboolean
+gst_element_available(const char *name) {
+    GstElementFactory *factory = gst_element_factory_find(name);
+    if (!factory) {
+        return FALSE;
+    }
+    gst_object_unref(factory);
+    return TRUE;
+}
+
+void video_renderer_show_pin(const char *pin, const char *videosink, const char *videosink_options) {
+    GError *error = NULL;
+    gchar *sink_desc = NULL;
+    gboolean use_svg = gst_element_available("rsvgoverlay");
+
+    g_mutex_lock(&pin_mutex);
+    destroy_pin_pipeline_locked();
+
+    if (use_svg && g_str_has_prefix(videosink, "waylandsink") && gst_element_available("glimagesink")) {
+        sink_desc = g_strdup("glimagesink name=pin_sink ignore-alpha=false");
+    } else {
+        sink_desc = g_strdup_printf("%s name=pin_sink %s", videosink, videosink_options ? videosink_options : "");
+    }
+
+    /* built as one launch string, like the other video pipelines (a separately created sink linked
+       to a parsed bin did not leave the PAUSED state with waylandsink) */
+    gchar *launch = NULL;
+    if (use_svg) {
+        launch = g_strdup_printf("videotestsrc pattern=solid-color foreground-color=0x00000000 is-live=true ! "
+                                 "video/x-raw,format=BGRA,width=%d,height=%d,framerate=10/1 ! "
+                                 "rsvgoverlay name=pin_card ! videoconvert ! %s",
+                                 PIN_CARD_WIDTH, PIN_CARD_HEIGHT, sink_desc);
+    } else {
+        launch = g_strdup_printf("videotestsrc pattern=solid-color foreground-color=0xff202020 is-live=true ! "
+                                 "video/x-raw,width=%d,height=%d,framerate=10/1 ! "
+                                 "textoverlay name=pin_text halignment=center valignment=center "
+                                 "line-alignment=center shaded-background=false ! videoconvert ! videoscale ! %s",
+                                 PIN_CARD_WIDTH, PIN_CARD_HEIGHT, sink_desc);
+    }
+    g_free(sink_desc);
+    pin_pipeline = gst_parse_launch(launch, &error);
+    g_free(launch);
+    if (!pin_pipeline || error) {
+        logger_log(logger, LOGGER_ERR, "PIN display: could not create pipeline: %s",
+                   error ? error->message : "unknown error");
+        g_clear_error(&error);
+        if (pin_pipeline) {
+            gst_object_unref(pin_pipeline);
+            pin_pipeline = NULL;
+        }
+        goto done;
+    }
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pin_pipeline), "pin_sink");
+    if (sink) {
+        /* the user's videosink options may ask for fullscreen: not for this small card */
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(sink), "fullscreen")) {
+            g_object_set(sink, "fullscreen", FALSE, NULL);
+        }
+        gst_object_unref(sink);
+    }
+    if (use_svg) {
+        GstElement *card = gst_bin_get_by_name(GST_BIN(pin_pipeline), "pin_card");
+        if (card) {
+            gchar *escaped = g_markup_escape_text(pin, -1);
+            gchar *svg = g_strdup_printf(pin_card_svg, escaped);
+            g_object_set(card, "data", svg, NULL);
+            g_free(svg);
+            g_free(escaped);
+            gst_object_unref(card);
+        }
+    } else {
+        GstElement *text = gst_bin_get_by_name(GST_BIN(pin_pipeline), "pin_text");
+        if (text) {
+            gchar *message = g_markup_printf_escaped("<span font_desc=\"Sans 20\">AirPlay PIN</span>\n"
+                                                     "<span font_desc=\"Sans Bold 44\">%s</span>", pin);
+            g_object_set(text, "text", message, NULL);
+            g_free(message);
+            gst_object_unref(text);
+        }
+    }
+    if (gst_element_set_state(pin_pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+        logger_log(logger, LOGGER_ERR, "PIN display: could not start pipeline");
+        destroy_pin_pipeline_locked();
+    }
+ done:
+    g_mutex_unlock(&pin_mutex);
+}
+
+void video_renderer_hide_pin() {
+    g_mutex_lock(&pin_mutex);
+    destroy_pin_pipeline_locked();
+    g_mutex_unlock(&pin_mutex);
+}
