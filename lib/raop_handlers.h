@@ -309,6 +309,7 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
   
     if (PLIST_IS_STRING(req_method_node) && PLIST_IS_STRING(req_user_node)) {
         /* this is the initial pair-setup-pin request */
+        conn->registration_pending = false;
         const char *salt = NULL;
         char pin[6] = { '\0' };
         char *pk = NULL;
@@ -421,6 +422,7 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
             goto authentication_failed;
         } else {
             logger_log(raop->logger, LOGGER_DEBUG, "pair-pin-setup success\n");
+            conn->registration_pending = true;
         }
         pairing_session_set_setup_status(conn->session);
         plist_t res_root_node = plist_new_dict();
@@ -471,11 +473,9 @@ raop_handler_pairverify(raop_conn_t *conn,
                         char **response_data, int *response_datalen)
 {
     raop_t *raop = conn->raop;
-    bool register_check = false;  
     if (pairing_session_check_handshake_status(conn->session)) {
         if (raop->use_pin) {
             pairing_session_set_setup_status(conn->session);
-            register_check = true;
         } else {
             return;
         }
@@ -492,6 +492,10 @@ raop_handler_pairverify(raop_conn_t *conn,
     }
     switch (data[0]) {
     case 1:
+        /* clear any previous verification flags */
+        conn->pin_key_ok = false;
+        conn->pair_verified = false;
+        pairing_session_reset_keys(conn->session);
         if (datalen != 4 + X25519_KEY_SIZE + ED25519_KEY_SIZE) {
             logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
             return;
@@ -506,20 +510,28 @@ raop_handler_pairverify(raop_conn_t *conn,
         if (pairing_session_get_signature(conn->session, signature)) {
             logger_log(raop->logger, LOGGER_ERR, "Error getting ED25519 signature");
         }
-        if (register_check) {
-            bool registered_client = true;
-            if (raop->callbacks.check_register) {
-                const unsigned char *pk = data + 4 + X25519_KEY_SIZE;
-                char *pk64 = NULL;
-                ed25519_pk_to_base64(pk, &pk64);
-                registered_client = raop->callbacks.check_register(raop->callbacks.cls, pk64);
-                free (pk64);
-            }
 
-            if (!registered_client) {
+        if (raop->use_pin) {
+            /* In PIN mode, the client key must either have been delivered by a successful
+             * pair-setup-pin (SRP) on this connection, or be a registered (-reg) client key.
+             * This check runs on every step 1, whatever the session state. */
+            const unsigned char *pk = data + 4 + X25519_KEY_SIZE;
+            bool authorized_key = pairing_session_check_pin_paired_key(conn->session, pk);
+            if (!authorized_key) {
+                authorized_key = true;
+                if (raop->callbacks.check_register) {
+                    char *pk64 = NULL;
+                    ed25519_pk_to_base64(pk, &pk64);
+                    authorized_key = raop->callbacks.check_register(raop->callbacks.cls, pk64);
+                    free (pk64);
+                }
+            }
+            if (!authorized_key) {
                 return;
             }
+            conn->pin_key_ok = true;
         }
+
         *response_data = calloc(1, sizeof(public_key) + sizeof(signature));
         if (*response_data) {
             http_response_add_header(response, "Content-Type", "application/octet-stream");
@@ -540,7 +552,8 @@ raop_handler_pairverify(raop_conn_t *conn,
             http_response_set_disconnect(response, 1);
             return;
         }
-        logger_log(raop->logger, LOGGER_DEBUG, "pair-verify: signature is verified");	    
+        logger_log(raop->logger, LOGGER_DEBUG, "pair-verify: signature is verified");
+        conn->pair_verified = (!raop->use_pin || conn->pin_key_ok);
         http_response_add_header(response, "Content-Type", "application/octet-stream");
         break;
     }
@@ -729,12 +742,7 @@ raop_handler_setup(raop_conn_t *conn,
     unsigned char aesiv[AES_IV_SIZE] = { 0 };
     unsigned char eaeskey[EKEY_SIZE] = { 0 };
     unsigned char aeskey[AES_KEY_SIZE] = { 0 };	
-
-    if (!pairing_verified(conn->session)) {
-        http_response_init(response, "RTSP/1.0", 401, "Unauthorized");
-        return;
-    }
-
+    
     raop_t *raop = conn->raop;
     const char *dacp_id = NULL;
     const char *active_remote_header = NULL;
@@ -743,6 +751,12 @@ raop_handler_setup(raop_conn_t *conn,
     const char *data = NULL;
     int data_len = 0;
     data = http_request_get_data(request, &data_len);
+
+    if (raop->use_pin && !conn->pair_verified) {
+        logger_log(raop->logger, LOGGER_ERR, "SETUP refused: client has not completed pin-authenticated pair-verify");
+        http_response_init(response, "RTSP/1.0", 401, "Unauthorized");
+        return;
+    }
 
     dacp_id = http_request_get_header(request, "DACP-ID");
     active_remote_header = http_request_get_header(request, "Active-Remote");
@@ -787,7 +801,6 @@ raop_handler_setup(raop_conn_t *conn,
             plist_mem_free(deviceID);
             return;
         }
-
         char *model = NULL;
         char *name = NULL;
         bool admit_client = true;
@@ -798,15 +811,18 @@ raop_handler_setup(raop_conn_t *conn,
         if (raop->callbacks.report_client_request) {
             raop->callbacks.report_client_request(raop->callbacks.cls, deviceID, model, name, &admit_client);
         }
-        if (admit_client && deviceID && name && raop->callbacks.register_client) {
+        if (conn->registration_pending && admit_client && deviceID && name && raop->callbacks.register_client) {
             char *client_device_id = NULL;
             char *client_pk = NULL;   /* encoded as null-terminated  base64 string, must be freed*/
             get_pairing_session_client_data(conn->session, &client_device_id, &client_pk);
-            if (client_pk && !strcmp(deviceID, client_device_id)) { 
-                raop->callbacks.register_client(raop->callbacks.cls, client_device_id, client_pk, name); 
+            if (client_pk) {
+                if (!strcmp(deviceID, client_device_id)) { 
+                    raop->callbacks.register_client(raop->callbacks.cls, client_device_id, client_pk, name);
+                }
                 free (client_pk);
             }
         }
+        conn->registration_pending = false;
         plist_mem_free(deviceID);
         deviceID = NULL;
         plist_mem_free(model);
