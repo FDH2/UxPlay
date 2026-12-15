@@ -120,6 +120,9 @@ struct raop_conn_s {
 
     char *client_session_id;
     bool authenticated;
+    bool pin_key_ok;
+    bool pair_verified;
+    bool registration_pending;
     bool have_active_remote;
     sdp_t *sdp;
 };
@@ -180,7 +183,9 @@ conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remot
     conn->client_session_id = NULL;
 
     conn->authenticated = false;
-
+    conn->pin_key_ok = false;
+    conn->pair_verified = false;
+    conn->registration_pending = false;
     conn->have_active_remote = false;
     
     if (raop->callbacks.conn_init) {
