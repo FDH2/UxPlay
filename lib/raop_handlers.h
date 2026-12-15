@@ -325,6 +325,13 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
         }
         plist_mem_free(method);
         method = NULL;
+        if (!raop->pin) {
+            logger_log(raop->logger, LOGGER_ERR, "no random pin available: client did not request PAIR-PIN-START before PAIR-SETUP-PIN");
+            http_response_init(response, "RTSP/1.0", 403, "Forbidden");
+            http_response_set_disconnect(response, 1);
+            plist_free(req_root_node);
+            return;
+        }
         plist_get_string_val(req_user_node, &user);
         logger_log(raop->logger, LOGGER_INFO, "pair-setup-pin:  device_id = %s", user);
         snprintf(pin, 6, "%04u", raop->pin % 10000);
