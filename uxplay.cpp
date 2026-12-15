@@ -2723,7 +2723,7 @@ extern "C" void display_pin(void *cls, char *pin) {
     }
 }
 
-extern "C" const char *passwd(void *cls, int *len){
+extern "C" const char *passwd(void *cls, int *len) {
     g_assert(len);
     if (pin_pw == 2) {
         *len = password.size();
