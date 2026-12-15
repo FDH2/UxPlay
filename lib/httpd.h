@@ -35,6 +35,7 @@ struct httpd_callbacks_s {
                        int remotelen, unsigned int zone_id);
     void  (*conn_request)(void *ptr, http_request_t *request, http_response_t **response);
     void  (*conn_destroy)(void *ptr);
+    void  (*conn_reverse_response)(void *ptr);   /* client answered a reverse-HTTP request */
 };
 typedef struct httpd_callbacks_s httpd_callbacks_t;
 bool httpd_nohold(httpd_t *httpd);

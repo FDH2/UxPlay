@@ -190,6 +190,10 @@ static bool hls_support = false;
 static std::string lang_requested = "";
 static std::string lang_subtitles = "";
 static std::string lang_system = "";
+/* duration of an HLS item that has just finished (EOS), or -1.0. Until the client starts the next
+   item, /playback-info reports the finished item (position = duration, buffer empty), as an Apple TV does,
+   so the client can tell playback ended (e.g. the YouTube app moving from an ad to the video). */
+static double hls_eos_duration = -1.0;
 static std::string url = "";
 static guint gst_x11_window_id = 0;
 static guint video_eos_watch_id = 0;
@@ -786,6 +790,12 @@ static gboolean video_eos_watch_callback (gpointer loop) {
     if (video_renderer_eos_watch()) {
         /* HLS video has sent EOS */
         LOGI("hls video has sent EOS");
+        double duration, position, seek_start, seek_duration;
+        float rate;
+        bool buffer_empty, buffer_full;
+        video_get_playback_info(&duration, &position, &seek_start, &seek_duration, &rate,
+                                &buffer_empty, &buffer_full);
+        hls_eos_duration = (duration > 0.0) ? duration : -1.0;
         video_renderer_hls_ready();
         raop_handle_eos(raop);
     }
@@ -2632,6 +2642,9 @@ static bool check_blocked_client(char *deviceid) {
 //to be simplified
 
 extern "C" void video_reset(void *cls, reset_type_t type) {
+    if (type != RESET_TYPE_HLS_EOS) {
+        hls_eos_duration = -1.0;
+    }
     switch (type) {
     case RESET_TYPE_NOHOLD:
         LOGD("video_reset: type = NoHold");
@@ -3180,6 +3193,20 @@ extern "C" float on_video_playlist_remove (void *cls) {
 
 extern "C" void on_video_acquire_playback_info (void *cls, playback_info_t *playback_info) {
     int buffering_level;
+    if (hls_eos_duration > 0.0) {
+        /* the HLS item has finished: report it as ended until the client sends a new item */
+        LOGD("playback_info: HLS item finished, reporting position = duration = %f", hls_eos_duration);
+        playback_info->duration = hls_eos_duration;
+        playback_info->position = hls_eos_duration;
+        playback_info->seek_start = 0.0;
+        playback_info->seek_duration = hls_eos_duration;
+        playback_info->rate = 1.0f;
+        playback_info->playback_buffer_empty = true;
+        playback_info->playback_buffer_full = false;
+        playback_info->ready_to_play = true;
+        playback_info->playback_likely_to_keep_up = true;
+        return;
+    }
     bool still_playing = video_get_playback_info(&playback_info->duration, &playback_info->position,
                                                  &playback_info->seek_start, &playback_info->seek_duration,
                                                  &playback_info->rate,

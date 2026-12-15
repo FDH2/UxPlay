@@ -264,6 +264,27 @@ g_string_replace (GString     *string,
 }
 #endif
 
+/* HLS: by default the adaptive demuxer starts with a low bitrate variant and steps up, so a video
+   starts in poor quality (YouTube lists 144p/240p variants first).  Start at a higher bitrate instead:
+   the demuxer still switches down if the measured bandwidth is lower. */
+#define HLS_START_BITRATE 6000000   /* bits/s */
+
+static void
+hls_element_setup(GstElement *playbin, GstElement *element, gpointer user_data) {
+    GstElementFactory *factory = gst_element_get_factory(element);
+    if (!factory) {
+        return;
+    }
+    const gchar *name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory));
+    if (!g_str_has_prefix(name, "hlsdemux")) {
+        return;
+    }
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(element), "start-bitrate")) {
+        g_object_set(element, "start-bitrate", (guint) HLS_START_BITRATE, NULL);
+        logger_log(logger, LOGGER_DEBUG, "%s: start-bitrate set to %d", name, HLS_START_BITRATE);
+    }
+}
+
 void video_renderer_init(logger_t *render_logger, const char *server_name, videoflip_t videoflip[2], const char *parser, const char * rtp_pipeline,
                           const char *decoder, const char *converter, const char *videosink, const char *videosink_options, 
                           bool initial_fullscreen, bool video_sync, bool h265_support, bool coverart_support, guint playbin_version, const char *uri) {
@@ -357,6 +378,7 @@ void video_renderer_init(logger_t *render_logger, const char *server_name, video
             flags |= GST_PLAY_FLAG_BUFFERING;    // set by default in playbin3, but not in playbin2; is it needed?
             g_object_set(renderer_type[i]->pipeline, "flags", flags, NULL);
             g_object_set(renderer_type[i]->pipeline, "volume", hls_volume_level, NULL);
+            g_signal_connect(renderer_type[i]->pipeline, "element-setup", G_CALLBACK(hls_element_setup), NULL);
             //g_object_set (G_OBJECT (renderer_type[i]->pipeline), "uri", uri, NULL);
         } else {
             bool jpeg_pipeline = false;
