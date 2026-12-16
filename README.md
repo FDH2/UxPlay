@@ -1585,6 +1585,12 @@ closed.*
 connect. Without this option, the current client maintains exclusive
 ownership of UxPlay until it disconnects.
 
+**-open** Also accepts senders that do not use FairPlay (e.g. Linux
+senders). Such a sender must complete pair-verify and sends SETUP without
+"ekey"; the AES key is SHA-512("UxPlay-Open-Key" + ECDH secret of
+pair-verify), first 16 bytes. UxPlay announces `open=1` in its
+`_airplay._tcp` TXT record. Apple clients are not affected.
+
 **-restrict** Restrict clients allowed to connect to those specified by
 `-allow <deviceID>`. The deviceID has the form of a MAC address which is
 displayed by UxPlay when the client attempts to connect, and appears to

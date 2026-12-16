@@ -54,6 +54,7 @@ void pairing_session_destroy(pairing_session_t *session);
 void pairing_destroy(pairing_t *pairing);
 
 int pairing_get_ecdh_secret_key(pairing_session_t *session, unsigned char ecdh_secret[X25519_KEY_SIZE]);
+int pairing_session_is_verified(pairing_session_t *session);
 
 int srp_new_user(pairing_session_t *session, pairing_t *pairing, const char *device_id, const char *pin,
                  const char **salt, int *len_salt, char **pk, int *len_pk);

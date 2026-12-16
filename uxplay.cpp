@@ -159,6 +159,7 @@ static int log_level = LOGGER_INFO;
 static bool bt709_fix = false;
 static bool srgb_fix = DEFAULT_SRGB_FIX;
 static int nohold = 0;
+static bool open_mode = false;
 static bool nofreeze = false;
 static unsigned short raop_port;
 static unsigned short airplay_port;
@@ -1182,6 +1183,7 @@ static void print_info (char *name) {
     printf("-nc       Do NOT  Close video window when client stops mirroring\n");
     printf("-nc no    Cancel the -nc option (DO close video window) \n");
     printf("-nohold   Drop current connection when new client connects.\n");
+    printf("-open     Also accept senders without FairPlay (key from pairing only)\n");
     printf("-restrict Restrict clients to those specified by \"-allow <deviceID>\"\n");
     printf("          UxPlay displays deviceID when a client attempts to connect\n");
     printf("          Use \"-restrict no\" for no client restrictions (default)\n");
@@ -2065,6 +2067,8 @@ static void parse_arguments (int argc, char *argv[]) {
             }
         } else if (arg == "-nohold") {
             nohold = 1;
+        } else if (arg == "-open") {
+            open_mode = true;
         } else if (arg == "-al") {
 	    int n;
             char *end;
@@ -2497,6 +2501,7 @@ static int start_dnssd(std::vector<char> hw_addr, std::string name) {
         LOGE("Could not initialize dnssd library!: error %d", dnssd_error);
         return 1;
     }
+    dnssd_set_open_mode(dnssd, (int) open_mode);
 
 #if defined(__APPLE__) && defined(UXPLAY_HAVE_APPLE_P2P)
     /* support for p2p (macOS only) */
@@ -3294,6 +3299,7 @@ static int start_raop_server (unsigned short display[5], unsigned short tcp[3], 
     if (audiodelay >= 0) raop_set_plist(raop, "audio_delay_micros", audiodelay);
     if (pin_pw == 1) raop_set_plist(raop, "pin", (int) pin);
     if (hls_support) raop_set_plist(raop, "hls", 1);
+    if (open_mode) raop_set_plist(raop, "open", 1);
 
     /* network port selection (ports listed as "0" will be dynamically assigned) */
     raop_set_tcp_ports(raop, tcp);
