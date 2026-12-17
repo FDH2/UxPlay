@@ -463,9 +463,9 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
                 handler = &http_handler_play;
             } else if (!strncmp (url, "/getProperty?", strlen("/getProperty?"))) {
                 handler = &http_handler_get_property;
-            } else if (!strncmp(url, "/scrub?", strlen("/scrub?"))) {
+            } else if (!strncmp(url, "/scrub?position=", strlen("/scrub?position="))) {
                 handler = &http_handler_scrub;
-            } else if (!strncmp(url, "/rate?", strlen("/rate?"))) {
+            } else if (!strncmp(url, "/rate?value=", strlen("/rate?value="))) {
                 handler = &http_handler_rate;
             } else if (!strcmp(url, "/stop")) {
                 handler = &http_handler_stop;
