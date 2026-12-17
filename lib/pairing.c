@@ -583,6 +583,10 @@ int
 srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigned char *A,
                    int len_A, unsigned char *proof, int proof_len) {
     int authenticated  = 0;
+    /* a proof without a preceding pair-setup-pin stage 1 has no SRP user */
+    if (session == NULL || session->srp == NULL) {
+        return -1;
+    }
     const unsigned char *B =  NULL;
     const unsigned char *b = session->srp->private_key;
     int len_b = SRP_PRIVATE_KEY_SIZE;
