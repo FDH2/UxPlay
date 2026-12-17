@@ -81,7 +81,9 @@
 
 ## Highlights:
 
--   GPLv3, open source.
+-   GPLv3 (or at your option, any later version), open source.
+    (Code in subdirectory `/lib`, and some of its subdirectories, is LGPL v2.1 or later: see source code)
+
 -   Originally supported only AirPlay Mirror protocol, now has added
     support for AirPlay Audio-only (Apple Lossless ALAC) streaming from
     current iOS/iPadOS clients. **Now with support for Airplay HLS
