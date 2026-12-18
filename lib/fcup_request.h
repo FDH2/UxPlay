@@ -67,28 +67,23 @@ char *create_fcup_request(const char *url, int request_id, const char *client_se
     return plist_xml; //needs to be freed after use
 }
 
-int fcup_request(void *conn_opaque, const char *media_url, const char *client_session_id, int request_id) {
-
-    raop_conn_t *conn = (raop_conn_t *) conn_opaque;
-    raop_t *raop = conn->raop;
-    int datalen = 0;
+static int
+reverse_send(raop_t *raop, const char *plist_xml, const char *client_session_id) {
     int requestlen = 0;
 
     int socket_fd = httpd_get_connection_socket_by_type(raop->httpd, CONNECTION_TYPE_EVENT, 1);
+    if (socket_fd < 0) {
+        logger_log(raop->logger, LOGGER_ERR, "reverse request: no reverse-HTTP (event) connection");
+        return -1;
+    }
+    logger_log(raop->logger, LOGGER_DEBUG, "reverse_send send socket = %d", socket_fd);
     
-    logger_log(raop->logger, LOGGER_DEBUG, "fcup_request send socket = %d", socket_fd);
-    
-    /* create xml plist request data */
-    char *plist_xml = create_fcup_request(media_url, request_id, client_session_id, &datalen);
-
     /* use http_response tools for creating the reverse http request */
     http_response_t *request = http_response_create();
     http_response_reverse_request_init(request, "POST", "/event", "HTTP/1.1");
     http_response_add_header(request, "X-Apple-Session-ID", client_session_id);
     http_response_add_header(request, "Content-Type", "text/x-apple-plist+xml");
-    http_response_finish(request, plist_xml, datalen);
-
-    free(plist_xml);
+    http_response_finish(request, plist_xml, (int) strlen(plist_xml));
 
     const char *http_request = http_response_get_data(request, &requestlen); 
     int send_len = send(socket_fd, http_request, requestlen, 0);
@@ -102,12 +97,217 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
     }
 
     if (logger_get_level(raop->logger) >= LOGGER_DEBUG) {
-      char *request_str =  utils_data_to_text(http_request, requestlen);
+        char *request_str =  utils_data_to_text(http_request, requestlen);
         logger_log(raop->logger, LOGGER_DEBUG, "\n%s", request_str);
         free (request_str);
     }
     http_response_destroy(request);
-    logger_log(raop->logger, LOGGER_DEBUG,"fcup_request: send sent Request of %d bytes from socket %d\n",
+    logger_log(raop->logger, LOGGER_DEBUG,"reverse_request: sent Request of %d bytes from socket %d\n",
                send_len, socket_fd);
     return 0;
 }
+
+#define REVERSE_QUEUE_SIZE 32
+#define REVERSE_RESPONSE_TIMEOUT_SECS 3
+
+typedef struct reverse_request_s {
+    char *plist_xml;
+    char *session_id;
+} reverse_request_t;
+
+typedef struct reverse_request_queue_s {
+    raop_conn_t *conn;
+    reverse_request_t queue[REVERSE_QUEUE_SIZE];
+    int head;
+    int count;
+    bool in_flight;
+    time_t last_sent_time;
+    mutex_handle_t mutex;
+} reverse_request_queue_t;
+
+static void*
+reverse_queue_init(raop_conn_t *conn) {
+    reverse_request_queue_t *reverse_queue = calloc(1, sizeof(reverse_request_queue_t));
+    assert(reverse_queue);
+	   logger_log(conn->raop->logger, LOGGER_DEBUG, "reverse_request_queue created");
+    reverse_queue->conn = conn;
+    MUTEX_CREATE(reverse_queue->mutex);
+    return (void *) reverse_queue;
+}
+
+static void
+reverse_queue_clear_locked(reverse_request_queue_t *reverse_queue) {
+    while (reverse_queue->count) {
+        reverse_request_t *r = &reverse_queue->queue[reverse_queue->head];
+        free(r->plist_xml);
+        free(r->session_id);
+        r->plist_xml = NULL;
+        r->session_id = NULL;
+        reverse_queue->head = (reverse_queue->head + 1) % REVERSE_QUEUE_SIZE;
+        reverse_queue->count--;
+    }
+    reverse_queue->in_flight = false;
+}
+
+/* call with reverse_queue_mutex held */
+static void
+reverse_queue_flush_locked(reverse_request_queue_t *reverse_queue) {
+    while (!reverse_queue->in_flight && reverse_queue->count) {
+        reverse_request_t r = reverse_queue->queue[reverse_queue->head];
+        reverse_queue->queue[reverse_queue->head].plist_xml = NULL;
+        reverse_queue->queue[reverse_queue->head].session_id = NULL;
+        reverse_queue->head = (reverse_queue->head + 1) % REVERSE_QUEUE_SIZE;
+        reverse_queue->count--;
+        if (reverse_send(reverse_queue->conn->raop, r.plist_xml, r.session_id) == 0) {
+            reverse_queue->in_flight = true;
+            reverse_queue->last_sent_time = time(NULL);
+        }
+        free(r.plist_xml);
+        free(r.session_id);
+    }
+}
+
+static void
+reverse_queue_destroy(raop_conn_t *conn) {
+    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn->reverse_request_queue;  
+    MUTEX_LOCK(reverse_queue->mutex);
+    reverse_queue_clear_locked(reverse_queue);
+    MUTEX_UNLOCK(reverse_queue->mutex);
+    MUTEX_DESTROY(reverse_queue->mutex);    
+    free (reverse_queue);
+}
+ 
+static void
+reverse_http_response_received(void *conn_opaque) {
+    raop_conn_t *conn = (raop_conn_t *) conn_opaque;
+    logger_log(conn->raop->logger, LOGGER_DEBUG, "HTTP/1.1 reverse response received");
+    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn->reverse_request_queue;
+    MUTEX_LOCK(reverse_queue->mutex);
+    reverse_queue->in_flight = false;
+    reverse_queue_flush_locked(reverse_queue);
+    MUTEX_UNLOCK(reverse_queue->mutex);
+}
+
+/* queue a reverse request (takes a copy of plist_xml and client_session_id), and send it if possible */
+static void
+reverse_queue_add(reverse_request_queue_t * reverse_queue, const char *plist_xml, const char *client_session_id) {
+    MUTEX_LOCK(reverse_queue->mutex);
+    if (reverse_queue->in_flight && time(NULL) - reverse_queue->last_sent_time > REVERSE_RESPONSE_TIMEOUT_SECS) {
+        logger_log(reverse_queue->conn->raop->logger, LOGGER_WARNING, "no answer to the previous reverse request: sending the next one");
+        reverse_queue->in_flight = false;
+    }
+    if (reverse_queue->count == REVERSE_QUEUE_SIZE) {
+        logger_log(reverse_queue->conn->raop->logger, LOGGER_ERR, "reverse request queue is full: request dropped");
+    } else {
+        int tail = (reverse_queue->head + reverse_queue->count) % REVERSE_QUEUE_SIZE;
+        reverse_queue->queue[tail].plist_xml = strdup(plist_xml);
+        reverse_queue->queue[tail].session_id = strdup(client_session_id ? client_session_id : "");
+        reverse_queue->count++;
+    }
+    reverse_queue_flush_locked(reverse_queue);
+    MUTEX_UNLOCK(reverse_queue->mutex);
+}
+
+int fcup_request(void *conn_opaque, const char *media_url, const char *client_session_id, int request_id) {
+    int datalen = 0;
+    /* create xml plist request data */
+    char *plist_xml = create_fcup_request(media_url, request_id, client_session_id, &datalen);
+    assert (conn_opaque); 
+    raop_conn_t *conn = (raop_conn_t *) conn_opaque;
+    /* get the reverse_request queue, from user_data (raop_conn_t) of event connection */
+    raop_conn_t *conn_event = (raop_conn_t *) httpd_get_connection_by_type(conn->raop->httpd, CONNECTION_TYPE_EVENT, 1);    
+    assert (conn_event->reverse_request_queue);
+    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn_event->reverse_request_queue;
+    assert(reverse_queue);
+    reverse_queue_add(reverse_queue, plist_xml, client_session_id);    
+    free(plist_xml);
+    return 0;
+}
+
+#if 0
+
+/* the reverse channel was closed: forget pending requests */
+static void
+raop_reverse_reset(raop_conn_t *conn) {
+    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn->reverse_request_queue;
+    MUTEX_LOCK(reverse_queue->mutex);
+    reverse_queue_clear_locked(reverse_queue);
+    MUTEX_UNLOCK(reverse_queue->mutex);
+}
+
+
+//enevts should be seenty with protocol EVENT/1.0 are do not get responded to.
+
+/* video state events sent to the client on the reverse channel ("category" = "video") */
+
+static void
+reverse_video_event(raop_t *raop, plist_t event, const char *client_session_id) {
+    char *plist_xml = NULL;
+    uint32_t len = 0;
+    plist_dict_set_item(event, "category", plist_new_string("video"));
+    plist_to_xml(event, &plist_xml, &len);
+    plist_free(event);
+    if (plist_xml) {
+        logger_log(raop->logger, LOGGER_DEBUG, "queueing reverse video event:\n%s", plist_xml);
+        reverse_queue_add(raop, plist_xml, client_session_id);
+        plist_mem_free(plist_xml);
+    }
+}
+
+/* {state, sessionID, [reason], [params: {uuid}]} */
+static void
+reverse_video_state_event(raop_t *raop, const char *state, int event_session_id, const char *item_uuid,
+                          const char *reason, const char *client_session_id) {
+    plist_t event = plist_new_dict();
+    plist_dict_set_item(event, "sessionID", plist_new_uint((uint64_t) event_session_id));
+    plist_dict_set_item(event, "state", plist_new_string(state));
+    if (reason) {
+        plist_dict_set_item(event, "reason", plist_new_string(reason));
+    }
+    if (item_uuid) {
+        plist_t params = plist_new_dict();
+        plist_dict_set_item(params, "uuid", plist_new_string(item_uuid));
+        plist_dict_set_item(event, "params", params);
+    }
+    reverse_video_event(raop, event, client_session_id);
+}
+
+/* {type, sessionID, [uuid]}: "itemPlayedToEnd", "currentItemChanged" */
+static void
+reverse_video_typed_event(raop_t *raop, const char *type, int event_session_id, const char *item_uuid,
+                          const char *client_session_id) {
+    plist_t event = plist_new_dict();
+    plist_dict_set_item(event, "sessionID", plist_new_uint((uint64_t) event_session_id));
+    plist_dict_set_item(event, "type", plist_new_string(type));
+    if (item_uuid) {
+        plist_dict_set_item(event, "uuid", plist_new_string(item_uuid));
+    }
+    reverse_video_event(raop, event, client_session_id);
+}
+
+/* "itemRemoved": here sessionID is the X-Apple-Session-ID string, not the integer event session id */
+static void
+reverse_video_item_removed_event(raop_t *raop, const char *item_uuid, const char *client_session_id) {
+    plist_t event = plist_new_dict();
+    plist_dict_set_item(event, "sessionID", plist_new_string(client_session_id));
+    plist_dict_set_item(event, "type", plist_new_string("itemRemoved"));
+    if (item_uuid) {
+        plist_dict_set_item(event, "uuid", plist_new_string(item_uuid));
+    }
+    reverse_video_event(raop, event, client_session_id);
+}
+
+/* tell the client that the current HLS item has played to its end (e.g. an advertisement), so it moves
+   on to the next item (sequence used by java-airplay, which the YouTube app accepts) */
+static void
+reverse_video_item_ended(raop_t *raop, int event_session_id, const char *item_uuid, const char *client_session_id) {
+    logger_log(raop->logger, LOGGER_INFO, "HLS item %s played to end: sending end-of-item events", item_uuid);
+    reverse_video_state_event(raop, "loading", event_session_id, item_uuid, NULL, client_session_id);
+    reverse_video_typed_event(raop, "itemPlayedToEnd", event_session_id, item_uuid, client_session_id);
+    reverse_video_state_event(raop, "stopped", event_session_id, item_uuid, "ended", client_session_id);
+    reverse_video_item_removed_event(raop, item_uuid, client_session_id);
+    reverse_video_typed_event(raop, "currentItemChanged", event_session_id, NULL, client_session_id);
+    reverse_video_state_event(raop, "stopped", event_session_id, item_uuid, NULL, client_session_id);
+}
+
+#endif

@@ -385,6 +385,7 @@ http_handler_reverse(raop_conn_t *conn, http_request_t *request, http_response_t
         http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
         http_response_add_header(response, "Connection", "Upgrade");
         http_response_add_header(response, "Upgrade", "PTTH/1.0");
+        conn->reverse_request_queue =  reverse_queue_init(conn);
     } else {
         logger_log(raop->logger, LOGGER_ERR, "multiple EVENT (PTTH) connections (%d) are forbidden", type_PTTH );
     }    

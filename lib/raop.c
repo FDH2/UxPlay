@@ -125,6 +125,7 @@ struct raop_conn_s {
     bool registration_pending;
     bool have_active_remote;
     sdp_t *sdp;
+    void *reverse_request_queue;
 };
 typedef struct raop_conn_s raop_conn_t;
 
@@ -147,6 +148,7 @@ conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remot
     conn->raop_rtp_mirror = NULL;
     conn->raop_ntp = NULL;
     conn->sdp = NULL;
+    conn->reverse_request_queue = NULL;
     conn->fairplay = fairplay_init(raop->logger);
 
     if (!conn->fairplay) {
@@ -584,6 +586,10 @@ conn_destroy(void *ptr) {
         raop->callbacks.video_flush(raop->callbacks.cls);
     }
 
+    if (conn->reverse_request_queue) {
+        reverse_queue_destroy(conn);
+    }
+
     free(conn->local);
     free(conn->remote);
     pairing_session_destroy(conn->session);
@@ -699,6 +705,7 @@ raop_init2(raop_t *raop, int nohold, const char *device_id, const char *keyfile)
     httpd_cbs.conn_init = &conn_init;
     httpd_cbs.conn_request = &conn_request;
     httpd_cbs.conn_destroy = &conn_destroy;
+    httpd_cbs.reverse_http_response_received = &reverse_http_response_received;
 
     /* Initialize the http daemon, (this will take a copy of httpd_cbs) */
     httpd = httpd_init(raop->logger, &httpd_cbs, nohold);

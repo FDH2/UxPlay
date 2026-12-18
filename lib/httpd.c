@@ -529,6 +529,7 @@ httpd_thread(void *arg)
                     if (header) {
                         if (strlen(header) > 8 && !strncmp(header,"HTTP/1.1", 8)) {
                             logger_log(httpd->logger, LOGGER_DEBUG, "<<<<<< reverse-HTTP response:\n%s\n", header);
+                            httpd->callbacks.reverse_http_response_received(connection->user_data);
                         } else if (strlen(header) > 9 && !strncmp(header,"EVENT/1.0", 9)) {
                             if (body) {
                                 logger_log(httpd->logger, LOGGER_INFO, "<<<<<< event message with Body:\n%s\n", header);
