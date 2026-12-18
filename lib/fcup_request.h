@@ -231,7 +231,6 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
 }
 
 #if 0
-
 /* the reverse channel was closed: forget pending requests */
 static void
 raop_reverse_reset(raop_conn_t *conn) {
@@ -248,7 +247,7 @@ raop_reverse_reset(raop_conn_t *conn) {
 /* video state events sent to the client on the reverse channel ("category" = "video") */
 
 static void
-reverse_video_event(raop_t *raop, plist_t event, const char *client_session_id) {
+    reverse_queue_video_event(raop_t *raop, plist_t event, const char *client_session_id) {
     char *plist_xml = NULL;
     uint32_t len = 0;
     plist_dict_set_item(event, "category", plist_new_string("video"));
@@ -256,7 +255,8 @@ reverse_video_event(raop_t *raop, plist_t event, const char *client_session_id) 
     plist_free(event);
     if (plist_xml) {
         logger_log(raop->logger, LOGGER_DEBUG, "queueing reverse video event:\n%s", plist_xml);
-        reverse_queue_add(raop, plist_xml, client_session_id);
+        reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(raop);	
+        reverse_queue_add(reverse_queue, plist_xml, client_session_id);
         plist_mem_free(plist_xml);
     }
 }
@@ -276,7 +276,7 @@ reverse_video_state_event(raop_t *raop, const char *state, int event_session_id,
         plist_dict_set_item(params, "uuid", plist_new_string(item_uuid));
         plist_dict_set_item(event, "params", params);
     }
-    reverse_video_event(raop, event, client_session_id);
+    reverse_queue_video_event(raop, event, client_session_id);
 }
 
 /* {type, sessionID, [uuid]}: "itemPlayedToEnd", "currentItemChanged" */
@@ -289,7 +289,7 @@ reverse_video_typed_event(raop_t *raop, const char *type, int event_session_id, 
     if (item_uuid) {
         plist_dict_set_item(event, "uuid", plist_new_string(item_uuid));
     }
-    reverse_video_event(raop, event, client_session_id);
+    reverse_queue_video_event(raop, event, client_session_id);
 }
 
 /* "itemRemoved": here sessionID is the X-Apple-Session-ID string, not the integer event session id */
@@ -301,7 +301,7 @@ reverse_video_item_removed_event(raop_t *raop, const char *item_uuid, const char
     if (item_uuid) {
         plist_dict_set_item(event, "uuid", plist_new_string(item_uuid));
     }
-    reverse_video_event(raop, event, client_session_id);
+    reverse_queue_video_event(raop, event, client_session_id);
 }
 
 /* tell the client that the current HLS item has played to its end (e.g. an advertisement), so it moves
