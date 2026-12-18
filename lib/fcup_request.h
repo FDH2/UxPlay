@@ -125,6 +125,15 @@ typedef struct reverse_request_queue_s {
     mutex_handle_t mutex;
 } reverse_request_queue_t;
 
+void *fetch_reverse_queue(raop_t *raop) {
+    raop_conn_t *conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_EVENT, 1);      
+    if (!conn->reverse_request_queue) {
+        logger_log(conn->raop->logger, LOGGER_ERR, "reverse_request_queue does not exist");
+        return NULL;
+    }      
+    return conn->reverse_request_queue;
+}
+   
 static void*
 reverse_queue_init(raop_conn_t *conn) {
     reverse_request_queue_t *reverse_queue = calloc(1, sizeof(reverse_request_queue_t));
@@ -214,10 +223,7 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
     char *plist_xml = create_fcup_request(media_url, request_id, client_session_id, &datalen);
     assert (conn_opaque); 
     raop_conn_t *conn = (raop_conn_t *) conn_opaque;
-    /* get the reverse_request queue, from user_data (raop_conn_t) of event connection */
-    raop_conn_t *conn_event = (raop_conn_t *) httpd_get_connection_by_type(conn->raop->httpd, CONNECTION_TYPE_EVENT, 1);    
-    assert (conn_event->reverse_request_queue);
-    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn_event->reverse_request_queue;
+    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(conn->raop);
     assert(reverse_queue);
     reverse_queue_add(reverse_queue, plist_xml, client_session_id);    
     free(plist_xml);
@@ -229,7 +235,8 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
 /* the reverse channel was closed: forget pending requests */
 static void
 raop_reverse_reset(raop_conn_t *conn) {
-    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn->reverse_request_queue;
+    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(conn->raop);
+    assert(reverse_queue);
     MUTEX_LOCK(reverse_queue->mutex);
     reverse_queue_clear_locked(reverse_queue);
     MUTEX_UNLOCK(reverse_queue->mutex);
