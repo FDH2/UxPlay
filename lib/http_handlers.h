@@ -127,6 +127,18 @@ http_handler_scrub(raop_conn_t *conn, http_request_t *request, http_response_t *
         }
     }
     logger_log(raop->logger, LOGGER_DEBUG, "**********************SCRUB %f ***********************",scrub_position);
+    if (raop->hls_item_loading && raop->current_video >= 0 && raop->airplay_video[raop->current_video]) {
+        /* the item is still being loaded: start it at this position */
+        set_start_position_seconds(raop->airplay_video[raop->current_video], scrub_position);
+        logger_log(raop->logger, LOGGER_INFO, "scrub to %f: item still loading, will start there", scrub_position);
+        return;
+    }
+    if (raop->current_video < 0) {
+        /* the item was removed (playlistRemove): seeking the player would make it request playlists
+           that are no longer available, and fail repeatedly */
+        logger_log(raop->logger, LOGGER_INFO, "scrub to %f ignored: no current video loaded", scrub_position);
+        return;
+    }
     raop->callbacks.on_video_scrub(raop->callbacks.cls, scrub_position);
 }
 
@@ -147,6 +159,12 @@ http_handler_rate(raop_conn_t *conn, http_request_t *request, http_response_t *r
             rate_value =  value;
             logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
         }
+    }
+    if (rate_value != 0.0f && (raop->current_video < 0 || raop->hls_item_loading)) {
+        /* do not resume the player while it holds a removed item, or the previous item while the
+           playlists of the next one are being fetched (on_video_play will start it) */
+        logger_log(raop->logger, LOGGER_INFO, "rate %f ignored: no current video loaded", rate_value);
+        return;
     }
     raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
 }
@@ -417,6 +435,7 @@ hls_play_item(raop_conn_t *conn, plist_t play_req_root_node, const char * apple_
        goto play_item_error;
     }
     raop->fcup_retry_count = 0;
+    raop->hls_item_loading = false;
     raop->event_session_id = (raop->event_session_id < 0) ? 1 : raop->event_session_id + 2;
     
 #if 0
@@ -574,9 +593,11 @@ hls_play_item(raop_conn_t *conn, plist_t play_req_root_node, const char * apple_
         set_uri_prefix(airplay_video, uri_prefix, strlen(uri_prefix));
         free (uri_prefix);
         set_next_media_uri_id(airplay_video, 0);
+        raop->hls_item_loading = true;
         if (fcup_request((void *) conn, playback_location, apple_session_id,
                          get_next_FCUP_RequestID(airplay_video)) < 0) {
             /* the playlists cannot be requested: do not keep the item */
+            raop->hls_item_loading = false;
             raop_destroy_airplay_video(raop, id);
             goto play_item_error;
         }
@@ -699,6 +720,7 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
         int id  =  get_playlist_by_uuid(raop, remove_uuid);
         if (id == raop->current_video) {
             raop->current_video = -1;
+            raop->hls_item_loading = false;
             float position = raop->callbacks.on_video_playlist_remove(raop->callbacks.cls);
             /* keep the playlist (until space is needed for another one) in case its playback_uuid is re-requested
                the video will then be restarted at its previous position */
@@ -895,6 +917,7 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
                                                              get_next_FCUP_RequestID(airplay_video));
             set_next_media_uri_id(airplay_video, ++uri_num);
         } else {
+            raop->hls_item_loading = false;
             raop->callbacks.on_video_play(raop->callbacks.cls,
                                                 get_playback_location(airplay_video),
                                                 get_start_position_seconds(airplay_video));

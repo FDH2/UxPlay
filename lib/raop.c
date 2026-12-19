@@ -90,6 +90,11 @@ struct raop_s {
 
     /* retries of an FCUP request for a media playlist that the client answered with an error status */
     int fcup_retry_count;
+
+    /* true while the playlists of a new HLS item are being fetched from the client (FCUP sequence):
+       playback is started by on_video_play once they are all stored, so rate/scrub requests that
+       arrive in the meantime must not act on the previous item still loaded in the player */
+    bool hls_item_loading;
   
     /* activate support for HLS live streaming */
     bool hls_support;
@@ -662,6 +667,7 @@ raop_init(raop_callbacks_t *callbacks) {
     raop->current_video = -1;
     raop->event_session_id = -1;
     raop->fcup_retry_count = 0;
+    raop->hls_item_loading = false;
     for (int i= 0; i < MAX_AIRPLAY_VIDEO; i++) {
         raop->airplay_video[i] = NULL;
     }
