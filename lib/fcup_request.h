@@ -240,33 +240,21 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
     return 0;
 }
 
-#if 0
-/* the reverse channel was closed: forget pending requests */
-static void
-raop_reverse_reset(raop_conn_t *conn) {
-    reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(conn->raop);
-    assert(reverse_queue);
-    MUTEX_LOCK(reverse_queue->mutex);
-    reverse_queue_clear_locked(reverse_queue);
-    MUTEX_UNLOCK(reverse_queue->mutex);
-}
-
-
-//enevts should be seenty with protocol EVENT/1.0 are do not get responded to.
-
 /* video state events sent to the client on the reverse channel ("category" = "video") */
 
 static void
-    reverse_queue_video_event(raop_t *raop, plist_t event, const char *client_session_id) {
+reverse_queue_video_event(raop_t *raop, plist_t event, const char *client_session_id) {
     char *plist_xml = NULL;
     uint32_t len = 0;
     plist_dict_set_item(event, "category", plist_new_string("video"));
     plist_to_xml(event, &plist_xml, &len);
     plist_free(event);
     if (plist_xml) {
-        logger_log(raop->logger, LOGGER_DEBUG, "queueing reverse video event:\n%s", plist_xml);
-        reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(raop);	
-        reverse_queue_add(reverse_queue, plist_xml, client_session_id);
+        reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(raop);
+        if (reverse_queue) {
+            logger_log(raop->logger, LOGGER_DEBUG, "queueing reverse video event:\n%s", plist_xml);
+            reverse_queue_add(reverse_queue, plist_xml, client_session_id);
+        }
         plist_mem_free(plist_xml);
     }
 }
@@ -326,5 +314,3 @@ reverse_video_item_ended(raop_t *raop, int event_session_id, const char *item_uu
     reverse_video_typed_event(raop, "currentItemChanged", event_session_id, NULL, client_session_id);
     reverse_video_state_event(raop, "stopped", event_session_id, item_uuid, NULL, client_session_id);
 }
-
-#endif
