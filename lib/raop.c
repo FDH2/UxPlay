@@ -87,6 +87,9 @@ struct raop_s {
 
     /* "sessionID" of the reverse video events for the current HLS item: 1, 3, 5, ... (one per item) */
     int event_session_id;
+
+    /* retries of an FCUP request for a media playlist that the client answered with an error status */
+    int fcup_retry_count;
   
     /* activate support for HLS live streaming */
     bool hls_support;
@@ -658,6 +661,7 @@ raop_init(raop_callbacks_t *callbacks) {
     /* initialize airplay_video */
     raop->current_video = -1;
     raop->event_session_id = -1;
+    raop->fcup_retry_count = 0;
     for (int i= 0; i < MAX_AIRPLAY_VIDEO; i++) {
         raop->airplay_video[i] = NULL;
     }
