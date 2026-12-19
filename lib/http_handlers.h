@@ -414,6 +414,7 @@ hls_play_item(raop_conn_t *conn, plist_t play_req_root_node, const char * apple_
     if (!playback_uuid) {
        goto play_item_error;
     }
+    raop->event_session_id = (raop->event_session_id < 0) ? 1 : raop->event_session_id + 2;
     
 #if 0
     for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
@@ -607,25 +608,14 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
     int fcup_response_statuscode = 0;
     char *fcup_response_url = NULL;
     char *type = NULL;
+    const char *apple_session_id = NULL;
     bool logger_debug = (logger_get_level(raop->logger) >= LOGGER_DEBUG);
-
-    /* fetched only after the locals above are initialized: post_action_error releases them */
-    airplay_video = (airplay_video_t *) hls_get_current_video(raop);
-    if (!airplay_video) {
-        goto post_action_error;
-    }
 
     const char* session_id = http_request_get_header(request, "X-Apple-Session-ID");
     if (!session_id) {
         logger_log(raop->logger, LOGGER_ERR, "Play request had no X-Apple-Session-ID");
         goto post_action_error;
     }    
-    const char *apple_session_id = get_apple_session_id(airplay_video);
-    if (strcmp(session_id, apple_session_id)){
-        logger_log(raop->logger, LOGGER_ERR, "X-Apple-Session-ID has changed:\n  was:\"%s\"\n  now:\"%s\"",
-                   apple_session_id, session_id);
-        goto post_action_error;
-    }
 
     /* verify that this request contains a binary plist*/
     char *header_str = NULL;
@@ -671,6 +661,25 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
     if (!PLIST_IS_DICT (req_params_node)) {
         goto post_action_error;
     }
+
+    if (raop->current_video < 0 && !strcmp(type, "playlistRemove")) {
+        /* the item has played to its end, and was already removed: nothing to do */
+        logger_log(raop->logger, LOGGER_INFO, "POST /action playlistRemove: item already removed");
+        plist_mem_free(type);
+        plist_free(req_root_node);
+        return;
+    }
+    airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+    if (!airplay_video) {
+        goto post_action_error;
+    }
+    apple_session_id = get_apple_session_id(airplay_video);
+    if (strcmp(session_id, apple_session_id)){
+        logger_log(raop->logger, LOGGER_ERR, "X-Apple-Session-ID has changed:\n  was:\"%s\"\n  now:\"%s\"",
+                   apple_session_id, session_id);
+        goto post_action_error;
+    }
+
     if (!strcmp(type,"playlistRemove")) {
         plist_t req_params_item_node = plist_dict_get_item(req_params_node, "item");
         if (!req_params_item_node || !PLIST_IS_DICT (req_params_item_node)) {

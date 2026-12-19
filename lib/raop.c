@@ -84,6 +84,9 @@ struct raop_s {
     /* place to store media_data_store */
     airplay_video_t *airplay_video[MAX_AIRPLAY_VIDEO];
     int current_video;
+
+    /* "sessionID" of the reverse video events for the current HLS item: 1, 3, 5, ... (one per item) */
+    int event_session_id;
   
     /* activate support for HLS live streaming */
     bool hls_support;
@@ -654,6 +657,7 @@ raop_init(raop_callbacks_t *callbacks) {
 
     /* initialize airplay_video */
     raop->current_video = -1;
+    raop->event_session_id = -1;
     for (int i= 0; i < MAX_AIRPLAY_VIDEO; i++) {
         raop->airplay_video[i] = NULL;
     }
@@ -895,6 +899,11 @@ void raop_destroy_airplay_video(raop_t *raop, int id) {
 void raop_handle_eos(raop_t *raop) {
     int id = raop->current_video;
     assert (id >= 0);
+    airplay_video_t *airplay_video = raop->airplay_video[id];
+    if (airplay_video && get_playback_uuid(airplay_video) && get_apple_session_id(airplay_video)) {
+        reverse_video_item_ended(raop, raop->event_session_id, get_playback_uuid(airplay_video),
+                                 get_apple_session_id(airplay_video));
+    }
     raop_destroy_airplay_video(raop, id);
     raop->current_video = -1;
     /* reset video without deleting raop->airplay_video */
