@@ -669,15 +669,19 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
         plist_free(req_root_node);
         return;
     }
-    airplay_video = (airplay_video_t *) hls_get_current_video(raop);
-    if (!airplay_video) {
-        goto post_action_error;
-    }
-    apple_session_id = get_apple_session_id(airplay_video);
-    if (strcmp(session_id, apple_session_id)){
-        logger_log(raop->logger, LOGGER_ERR, "X-Apple-Session-ID has changed:\n  was:\"%s\"\n  now:\"%s\"",
-                   apple_session_id, session_id);
-        goto post_action_error;
+    /* playlistInsert starts a new item, and usually follows a playlistRemove of the current one,
+       so it must not require a current video. All other action types act on the current video. */
+    if (strcmp(type, "playlistInsert")) {
+        airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+        if (!airplay_video) {
+            goto post_action_error;
+        }
+        apple_session_id = get_apple_session_id(airplay_video);
+        if (strcmp(session_id, apple_session_id)){
+            logger_log(raop->logger, LOGGER_ERR, "X-Apple-Session-ID has changed:\n  was:\"%s\"\n  now:\"%s\"",
+                       apple_session_id, session_id);
+            goto post_action_error;
+        }
     }
 
     if (!strcmp(type,"playlistRemove")) {
@@ -707,24 +711,18 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
         if (!req_params_item_node || !PLIST_IS_DICT (req_params_item_node)) {
             goto post_action_error;
         }
-        plist_t req_params_item_uuid_node = plist_dict_get_item(req_params_item_node, "uuid");
-        char* remove_uuid = NULL;
-        plist_get_string_val(req_params_item_uuid_node, &remove_uuid);
-        if (remove_uuid) {
-            int id  =  get_playlist_by_uuid(raop, remove_uuid);
-            if (id >= 0) {
-                logger_log(raop->logger, LOGGER_INFO, "playlistInsert uuid %s is stored at airplay_video[%d]", remove_uuid, id);
-            } else {
-                logger_log(raop->logger, LOGGER_INFO, "playlistInsert uuid %s is not a stored playlist", remove_uuid);
-            }
-            plist_mem_free(remove_uuid);
+        if (logger_debug) {
             char *plist_xml = NULL;
             uint32_t plist_len = 0;
             plist_to_xml(req_params_item_node, &plist_xml, &plist_len);
-            printf("playlistInsert parameter item list is:\n%s", plist_xml);
+            logger_log(raop->logger, LOGGER_DEBUG, "playlistInsert item:\n%s", plist_xml);
             plist_mem_free(plist_xml);
         }
-        logger_log(raop->logger, LOGGER_ERR, "FIXME: playlistInsert is not yet implemented");
+        /* the inserted item has the same keys as a POST /play request: start it the same way */
+        if (!hls_play_item(conn, req_params_item_node, session_id)) {
+            logger_log(raop->logger, LOGGER_ERR, "playlistInsert: could not start the inserted item");
+            goto post_action_error;
+        }
 
     } else if (!strcmp(type, "unhandledURLResponse")) {   
         /* handling type "unhandledURLResponse" */
