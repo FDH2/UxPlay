@@ -19,6 +19,8 @@
 #include "airplay_video.h"
 #include "fcup_request.h"
 
+#define FCUP_MAX_RETRIES 3
+
 static void
 *hls_get_current_video(raop_t *raop) {
     if (raop->current_video < 0) {
@@ -414,6 +416,7 @@ hls_play_item(raop_conn_t *conn, plist_t play_req_root_node, const char * apple_
     if (!playback_uuid) {
        goto play_item_error;
     }
+    raop->fcup_retry_count = 0;
     raop->event_session_id = (raop->event_session_id < 0) ? 1 : raop->event_session_id + 2;
     
 #if 0
@@ -729,17 +732,17 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
         uint_val = 0;
         int fcup_response_datalen = 0;
 
-        if  (logger_debug) {
-            plist_t req_params_fcup_response_statuscode_node = plist_dict_get_item(req_params_node,
-                                                                      "FCUP_Response_StatusCode");
-            if (req_params_fcup_response_statuscode_node) {
-                plist_get_uint_val(req_params_fcup_response_statuscode_node, &uint_val);
-                fcup_response_statuscode = (int) uint_val;
-                uint_val = 0;
-                logger_log(raop->logger, LOGGER_DEBUG, "FCUP_Response_StatusCode = %d",
-                           fcup_response_statuscode);
-            }
+        plist_t req_params_fcup_response_statuscode_node = plist_dict_get_item(req_params_node,
+                                                                  "FCUP_Response_StatusCode");
+        if (req_params_fcup_response_statuscode_node) {
+            plist_get_uint_val(req_params_fcup_response_statuscode_node, &uint_val);
+            fcup_response_statuscode = (int) uint_val;
+            uint_val = 0;
+            logger_log(raop->logger, LOGGER_DEBUG, "FCUP_Response_StatusCode = %d",
+                       fcup_response_statuscode);
+        }
 
+        if (logger_debug) {
             plist_t req_params_fcup_response_requestid_node = plist_dict_get_item(req_params_node,
                                                                      "FCUP_Response_RequestID");
             if (req_params_fcup_response_requestid_node) {
@@ -759,7 +762,30 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
             goto post_action_error;
         }
         logger_log(raop->logger, LOGGER_DEBUG, "FCUP_Response_URL =  %s", fcup_response_url);
-	
+
+        /* The client sometimes answers an FCUP request for a media playlist with an error status
+           (seen: 404 from the YouTube app after seeking) and no data. Giving up here stalls the FCUP
+           sequence and playback never starts: retry the request, then skip that playlist. */
+        if (fcup_response_statuscode >= 400 && !strstr(fcup_response_url, "/master.m3u8")) {
+            int failed_uri_num = get_next_media_uri_id(airplay_video) - 1;
+            if (failed_uri_num >= 0 && raop->fcup_retry_count < FCUP_MAX_RETRIES) {
+                raop->fcup_retry_count++;
+                logger_log(raop->logger, LOGGER_WARNING, "FCUP response status %d for %s: retrying (%d/%d)",
+                           fcup_response_statuscode, fcup_response_url, raop->fcup_retry_count, FCUP_MAX_RETRIES);
+                fcup_request((void *) conn, get_media_uri_by_num(airplay_video, failed_uri_num), apple_session_id,
+                             get_next_FCUP_RequestID(airplay_video));
+                plist_mem_free(fcup_response_url);
+                plist_mem_free(type);
+                plist_free(req_root_node);
+                return;
+            }
+            logger_log(raop->logger, LOGGER_WARNING, "FCUP response status %d for %s: skipping this media playlist",
+                       fcup_response_statuscode, fcup_response_url);
+            raop->fcup_retry_count = 0;
+            goto request_next_media_playlist;
+        }
+        raop->fcup_retry_count = 0;
+
         plist_t req_params_fcup_response_data_node = plist_dict_get_item(req_params_node, "FCUP_Response_Data");
         if (!PLIST_IS_DATA(req_params_fcup_response_data_node)){
             goto post_action_error;
@@ -857,7 +883,9 @@ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t 
             }
         }
 
+    request_next_media_playlist:;
         plist_mem_free(fcup_response_url);
+        fcup_response_url = NULL;
 
         int num_uri = get_num_media_uri(airplay_video);
         int uri_num = get_next_media_uri_id(airplay_video);
