@@ -127,8 +127,12 @@ typedef struct reverse_request_queue_s {
 
 void *fetch_reverse_queue(raop_t *raop) {
     raop_conn_t *conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_EVENT, 1);      
+    if (!conn) {
+        logger_log(raop->logger, LOGGER_ERR, "no reverse-HTTP (EVENT) connection");
+        return NULL;
+    }
     if (!conn->reverse_request_queue) {
-        logger_log(conn->raop->logger, LOGGER_ERR, "reverse_request_queue does not exist");
+        logger_log(raop->logger, LOGGER_ERR, "reverse_request_queue does not exist");
         return NULL;
     }      
     return conn->reverse_request_queue;
@@ -191,6 +195,9 @@ reverse_http_response_received(void *conn_opaque) {
     raop_conn_t *conn = (raop_conn_t *) conn_opaque;
     logger_log(conn->raop->logger, LOGGER_DEBUG, "HTTP/1.1 reverse response received");
     reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) conn->reverse_request_queue;
+    if (!reverse_queue) {
+        return;
+    }
     MUTEX_LOCK(reverse_queue->mutex);
     reverse_queue->in_flight = false;
     reverse_queue_flush_locked(reverse_queue);
@@ -224,8 +231,11 @@ int fcup_request(void *conn_opaque, const char *media_url, const char *client_se
     assert (conn_opaque); 
     raop_conn_t *conn = (raop_conn_t *) conn_opaque;
     reverse_request_queue_t *reverse_queue = (reverse_request_queue_t *) fetch_reverse_queue(conn->raop);
-    assert(reverse_queue);
-    reverse_queue_add(reverse_queue, plist_xml, client_session_id);    
+    if (!reverse_queue) {
+        free(plist_xml);
+        return -1;
+    }
+    reverse_queue_add(reverse_queue, plist_xml, client_session_id);
     free(plist_xml);
     return 0;
 }

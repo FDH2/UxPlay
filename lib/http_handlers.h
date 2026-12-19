@@ -570,7 +570,12 @@ hls_play_item(raop_conn_t *conn, plist_t play_req_root_node, const char * apple_
         set_uri_prefix(airplay_video, uri_prefix, strlen(uri_prefix));
         free (uri_prefix);
         set_next_media_uri_id(airplay_video, 0);
-        fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
+        if (fcup_request((void *) conn, playback_location, apple_session_id,
+                         get_next_FCUP_RequestID(airplay_video)) < 0) {
+            /* the playlists cannot be requested: do not keep the item */
+            raop_destroy_airplay_video(raop, id);
+            goto play_item_error;
+        }
     } else {
         logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form:\n%s\n", playback_location);
         goto play_item_error;
