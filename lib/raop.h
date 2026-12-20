@@ -47,7 +47,7 @@ const char *get_codec_string(hls_video_codec_t codec);
 typedef void (*raop_log_callback_t)(void *cls, int level, const char *msg);
 
 typedef struct playback_info_s {
-  //char * uuid;
+    const char *uuid; /* the video that plays (its playback uuid), or NULL */
     uint32_t stallcount;
     double duration;
     double position;
@@ -130,8 +130,6 @@ raop_ntp_t *raop_ntp_init(logger_t *logger, raop_callbacks_t *callbacks, const c
 airplay_video_t *airplay_video_init(raop_t *raop, unsigned short port,
                                     const char *lang, const char *lang_subtitles, const char* lang_system);
 bool filter_master_playlist(char **master_playlist, const char *custom_profile, logger_t *logger);
-char *adjust_master_playlist (char *fcup_response_data, int fcup_response_datalen,
-                              const char *uri_prefix, char *uri_local_prefix);
 uint64_t get_local_time();
 void raop_handle_eos(raop_t *raop);
 void ntp_global_init(void);

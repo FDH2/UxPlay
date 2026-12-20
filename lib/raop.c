@@ -84,7 +84,13 @@ struct raop_s {
     /* place to store media_data_store */
     airplay_video_t *airplay_video[MAX_AIRPLAY_VIDEO];
     int current_video;
-  
+
+    /* the video the client removed (playlistRemove), until POST /stop or /play: the client may insert the one
+       that replaces it (playlistInsert) */
+    int removed_video;
+    const hls_codec_t *hls_codecs;
+    size_t hls_codec_count;
+
     /* activate support for HLS live streaming */
     bool hls_support;
     bool hls_pending;

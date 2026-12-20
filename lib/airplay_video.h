@@ -27,6 +27,19 @@
 typedef struct airplay_video_s airplay_video_t;
 typedef struct media_item_s media_item_t;
 
+typedef struct {
+    char codec[5];
+    unsigned int width, height;  /* both zero means no size limit */
+    unsigned int fps_milli;      /* zero means no frame-rate limit */
+} hls_codec_t;
+
+/* Parse codec[@WIDTHxHEIGHT[pFPS]]:...; caller frees the returned array. Empty resets. */
+bool hls_select_parse(const char *text, hls_codec_t **codecs, size_t *count);
+char *adjust_master_playlist (char *fcup_response_data, int fcup_response_datalen,
+                              const char *uri_prefix, char *uri_local_prefix);
+/* Filter in place; return number removed, or -1 for invalid/no eligible video. */
+int select_master_playlist_video(char *playlist, const hls_codec_t *codecs, size_t count);
+
 void set_apple_session_id(airplay_video_t *airplay_video, const char *apple_session_id, size_t len);
 const char *get_apple_session_id(airplay_video_t *airplay_video);
 void set_start_position_seconds(airplay_video_t *airplay_video, float start_position_seconds);
@@ -41,6 +54,13 @@ const char *get_uri_prefix(airplay_video_t *airplay_video);
 char *get_uri_local_prefix(airplay_video_t *airplay_video);
 void set_playback_location(airplay_video_t *airplay_video, const char *location, size_t len);
 const char *get_playback_location(airplay_video_t *airplay_video);
+void set_client_audio_language(airplay_video_t *airplay_video, const char *language);
+const char *get_client_audio_language(airplay_video_t *airplay_video);
+bool client_audio_language_changed(airplay_video_t *airplay_video);
+void set_fetching_playlists(airplay_video_t *airplay_video, bool fetching);
+bool get_fetching_playlists(airplay_video_t *airplay_video);
+void set_client_media_selection(airplay_video_t *airplay_video, const char *selection);
+const char *get_client_media_selection(airplay_video_t *airplay_video);
 
 int get_next_FCUP_RequestID(airplay_video_t *airplay_video);    
 void set_next_media_uri_id(airplay_video_t *airplay_video, int id);
@@ -71,6 +91,8 @@ void media_data_store_destroy(void *media_data_store);
 
 // called by the POST /action handler:
 char *process_media_data(void *media_data_store, const char *url, const char *data, int datalen);
+//char *adjust_master_playlist (char *fcup_response_data, int fcup_response_datalen,
+//                              const char *uri_prefix, char *uri_local_prefix);
 char *adjust_yt_condensed_playlist(const char *media_playlist, int chunks);
 
 //called by the POST /play handler
