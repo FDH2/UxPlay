@@ -1277,7 +1277,9 @@ the screensaver._
 
 **-pin \[nnnn\]**: (since v1.67) use Apple-style (one-time) "pin"
 authentication when a new client connects for the first time: a
-four-digit pin code is displayed on the terminal, and the client screen
+four-digit pin code is displayed on the terminal and (unless video is
+disabled with "-vs 0") in a small on-screen card, which closes when the
+client is accepted or after 60 seconds; the client screen
 shows a login prompt for this to be entered. When "-pin" is used by
 itself, a new random pin code is chosen for each authentication; if
 "-pin nnnn" (e.g., "-pin 3939") is used, this will set an unchanging

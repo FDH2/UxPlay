@@ -2711,6 +2711,18 @@ extern "C" int video_set_codec_and_size(void *cls, video_codec_t codec, unsigned
     return video_renderer_choose_codec_and_size(false, video_is_h265, &geom);
 }
 
+/* how long the PIN window stays on screen if the client does not complete pairing */
+#define PIN_DISPLAY_SECONDS 60
+static gint pin_display_generation = 0;
+
+static gboolean pin_display_timeout(gpointer data) {
+    /* only hide the PIN this timer was started for, not a newer one */
+    if (GPOINTER_TO_INT(data) == g_atomic_int_get(&pin_display_generation)) {
+        video_renderer_hide_pin();
+    }
+    return G_SOURCE_REMOVE;
+}
+
 extern "C" void display_pin(void *cls, char *pin) {
     int margin = 10;
     int spacing = 3;
@@ -2720,6 +2732,12 @@ extern "C" void display_pin(void *cls, char *pin) {
     } else {
         LOGI("%s\n",image);     
         free (image);
+    }
+    if (use_video) {
+        /* also show it on screen, where the person pairing the client can see it */
+        video_renderer_show_pin(pin, videosink.c_str(), videosink_options.c_str());
+        gint generation = g_atomic_int_add(&pin_display_generation, 1) + 1;
+        g_timeout_add_seconds(PIN_DISPLAY_SECONDS, pin_display_timeout, GINT_TO_POINTER(generation));
     }
 }
 
@@ -2800,6 +2818,8 @@ extern "C" void conn_reset (void *cls, int reason) {
 }
 
 extern "C" void report_client_request(void *cls, char *deviceid, char * model, char *name, bool *admit) {
+    /* the client has paired (or did not need to): the PIN is no longer needed on screen */
+    video_renderer_hide_pin();
     LOGI("connection request from %s (%s) with deviceID = %s\n", name, model, deviceid ? deviceid : "(no DeviceID)");
     if (restrict_clients && deviceid) {
         *admit = check_client(deviceid);
@@ -3859,6 +3879,9 @@ static void cleanup() {
         audio_renderer_destroy();
     }
     if (use_video)  {
+        /* not in video_renderer_destroy(): the renderer is reset while the client closes the
+           connection on which it requested the PIN, before the PIN is entered */
+        video_renderer_hide_pin();
         video_renderer_destroy();
     }
     logger_destroy(render_logger);
