@@ -56,6 +56,8 @@ char *select_master_playlist_language(airplay_video_t *airplay_video, char *mast
 int store_media_playlist(airplay_video_t *airplay_video, char *media_playlist, int *count, float *duration, bool*endlist, int num);
 char *get_master_playlist(airplay_video_t *airplay_video);
 char *get_media_playlist(airplay_video_t *airplay_video, int *count, float *duration, const char *uri);
+const char *get_video_variant_attributes(airplay_video_t *airplay_video, const char *uri, size_t *len);
+bool media_playlist_has_ext_x_map(const char *media_playlist);
 
 void destroy_media_data_store(airplay_video_t *airplay_video);
 void create_media_data_store(airplay_video_t * airplay_video, char ** media_data_store, int num_uri);

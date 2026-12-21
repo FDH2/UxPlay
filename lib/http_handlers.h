@@ -1053,8 +1053,21 @@ http_handler_hls(raop_conn_t *conn,  http_request_t *request, http_response_t *r
             if (data) {
                 *response_data = data;
                 *response_datalen = strlen(data);
-                logger_log(raop->logger, LOGGER_INFO,
-                           "Requested media_playlist %s has %5d chunks, total duration %9.3f secs", url, chunks, duration);
+                size_t attributes_len = 0;
+                const char *attributes = get_video_variant_attributes(airplay_video, url, &attributes_len);
+                if (attributes) {
+                    /* a video variant: log its codecs and segment format too, so that a switch to a
+                       variant with other codecs or another segment format shows in the log */
+                    logger_log(raop->logger, LOGGER_INFO,
+                               "Requested media_playlist %s has %5d chunks, total duration %9.3f secs; "
+                               "%s segments, #EXT-X-STREAM-INF:%.*s", url, chunks, duration,
+                               media_playlist_has_ext_x_map(data) ? "fMP4" : "MPEG-TS",
+                               (int) attributes_len, attributes);
+                } else {
+                    logger_log(raop->logger, LOGGER_INFO,
+                               "Requested media_playlist %s has %5d chunks, total duration %9.3f secs",
+                               url, chunks, duration);
+                }
             } else {
                 logger_log(raop->logger, LOGGER_ERR,"requested media playlist %s rejected (invalid YT-EXT-CONDENSED-URL)", url); 
             }	    
