@@ -40,6 +40,7 @@ pairing_t *pairing_init_generate(const char *device_id, const char *keyfile, int
 void pairing_get_public_key(pairing_t *pairing, unsigned char public_key[ED25519_KEY_SIZE]);
 
 pairing_session_t *pairing_session_init(pairing_t *pairing);
+void pairing_session_reset_keys(pairing_session_t *session);
 void pairing_session_set_setup_status(pairing_session_t *session);
 int pairing_session_check_handshake_status(pairing_session_t *session);
 int pairing_session_handshake(pairing_session_t *session, const unsigned char ecdh_key[X25519_KEY_SIZE],
@@ -61,6 +62,7 @@ int srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const uns
 int srp_confirm_pair_setup(pairing_session_t *session, pairing_t *pairing, unsigned char *epk,
                            unsigned char *auth_tag);
 void get_pairing_session_client_data(pairing_session_t *session, char **username, char **client_pk);
+bool pairing_session_check_pin_paired_key(pairing_session_t *session, const unsigned char pk[ED25519_KEY_SIZE]);
 void ed25519_pk_to_base64(const unsigned char *pk, char **pk64);
 int pairing_session_make_nonce(pairing_session_t *session, uint64_t *local_time, const char *client_data, unsigned char *nonce, int len);
 bool pairing_digest_verify(const char *method, const char * authorization, const char *password);

@@ -120,6 +120,9 @@ struct raop_conn_s {
 
     char *client_session_id;
     bool authenticated;
+    bool pin_key_ok;
+    bool pair_verified;
+    bool registration_pending;
     bool have_active_remote;
     sdp_t *sdp;
 };
@@ -180,7 +183,9 @@ conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remot
     conn->client_session_id = NULL;
 
     conn->authenticated = false;
-
+    conn->pin_key_ok = false;
+    conn->pair_verified = false;
+    conn->registration_pending = false;
     conn->have_active_remote = false;
     
     if (raop->callbacks.conn_init) {
@@ -219,7 +224,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
     const char *method = http_request_get_method(request);
     const char *url = http_request_get_url(request);
     const char *protocol = http_request_get_protocol(request);
-
+    char *cseq = NULL;
     if (!method  || !url || !protocol) {
         return;
     }
@@ -237,11 +242,10 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
                    num_fields, (int) max_field_len, (int) max_value_len);
         *response = http_response_create();
         http_response_init(*response, protocol, 431, "Request Header Fields Too Large");
-        return;
+        goto finish;
     }
 
     /* handle CSeq header carefully, as it will be included in response: value should be non-negative int */
-    char *cseq = NULL;
     char cseq_buf[11] = {0};
     const char *cseq_req = http_request_get_header(request, "CSeq");
     if (cseq_req) {
@@ -268,6 +272,15 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
     }
 
     const char *client_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+    if (client_session_id) {
+        if (cseq || ble || (conn->client_session_id && strcmp(client_session_id, conn->client_session_id))) {
+            logger_log(raop->logger, LOGGER_ERR, "rejecting request with unexpected X-Apple-Session-ID header");
+            *response = http_response_create();
+            http_response_init(*response, protocol, 400, "Bad Request");
+            goto finish;
+        }
+    }
+
     const char *host = http_request_get_header(request, "Host");
     hls_request =  (host && !cseq && !client_session_id);
 
@@ -399,10 +412,6 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
         free(header_str);
     }
     
-    if (client_session_id) {
-        assert(!strcmp(client_session_id, conn->client_session_id));
-    }
-
     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
     raop_handler_t handler = NULL;
     if (!hls_request && !strcmp(protocol, "RTSP/1.0")) {
@@ -454,9 +463,9 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
                 handler = &http_handler_play;
             } else if (!strncmp (url, "/getProperty?", strlen("/getProperty?"))) {
                 handler = &http_handler_get_property;
-            } else if (!strncmp(url, "/scrub?", strlen("/scrub?"))) {
+            } else if (!strncmp(url, "/scrub?position=", strlen("/scrub?position="))) {
                 handler = &http_handler_scrub;
-            } else if (!strncmp(url, "/rate?", strlen("/rate?"))) {
+            } else if (!strncmp(url, "/rate?value=", strlen("/rate?value="))) {
                 handler = &http_handler_rate;
             } else if (!strcmp(url, "/stop")) {
                 handler = &http_handler_stop;

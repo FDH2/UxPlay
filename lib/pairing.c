@@ -139,6 +139,17 @@ pairing_session_init(pairing_t *pairing)
 }
 
 void
+pairing_session_reset_keys(pairing_session_t *session) {
+    assert(session);
+    ed25519_key_destroy(session->ed_theirs);
+    session->ed_theirs = NULL;
+    x25519_key_destroy(session->ecdh_ours);
+    session->ecdh_ours = NULL;
+    x25519_key_destroy(session->ecdh_theirs);
+    session->ecdh_theirs = NULL;
+}
+
+void
 pairing_session_set_setup_status(pairing_session_t *session)
 {
     assert(session);
@@ -572,6 +583,10 @@ int
 srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigned char *A,
                    int len_A, unsigned char *proof, int proof_len) {
     int authenticated  = 0;
+    /* a proof without a preceding pair-setup-pin stage 1 has no SRP user */
+    if (session == NULL || session->srp == NULL) {
+        return -1;
+    }
     const unsigned char *B =  NULL;
     const unsigned char *b = session->srp->private_key;
     int len_b = SRP_PRIVATE_KEY_SIZE;
@@ -652,6 +667,10 @@ srp_confirm_pair_setup(pairing_session_t *session, pairing_t *pairing,
     aesIV[15]++;
     int epk_len = gcm_encrypt(pk, ED25519_KEY_SIZE, epk, aesKey, aesIV, auth_tag);
     return epk_len;    
+}
+
+bool pairing_session_check_pin_paired_key(pairing_session_t *session, const unsigned char pk[ED25519_KEY_SIZE]) {
+    return session && session->pair_setup && !memcmp(session->client_pk, pk, ED25519_KEY_SIZE);
 }
 
 void get_pairing_session_client_data(pairing_session_t *session, char **username, char **client_pk64) {
