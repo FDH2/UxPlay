@@ -935,6 +935,11 @@ static gboolean gstreamer_video_pipeline_bus_callback(GstBus *bus, GstMessage *m
         gboolean closed_window = FALSE;
         gst_message_parse_error (message, &err, &debug);
         logger_log(logger, LOGGER_INFO, "GStreamer error (video): %s %s", GST_MESSAGE_SRC_NAME(message),err->message);
+        if (hls_video && debug) {
+            /* the HLS pipeline keeps running after an error, unless the output window was closed (see below),
+               so say what stopped and why */
+            logger_log(logger, LOGGER_INFO, "GStreamer error (video) details: %s", debug);
+        }
         if (strstr(err->message, "Output window was closed")) {
             closed_window = TRUE;
         }
