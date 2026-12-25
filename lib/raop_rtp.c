@@ -704,6 +704,9 @@ raop_rtp_start_audio(raop_rtp_t *raop_rtp,  unsigned short *control_rport, unsig
 
     raop_rtp->ct = *ct;
     raop_rtp->rtp_clock_rate = SECOND_IN_NSECS / *sr;
+    raop_rtp->rtp_sync = 0;
+    raop_rtp->client_ntp_sync = 0;
+    raop_rtp->initial_sync = false;
 
     /* Initialize ports and sockets */
     raop_rtp->control_lport = *control_lport;
@@ -868,6 +871,9 @@ raop_rtp_stop(raop_rtp_t *raop_rtp)
 
     /* Flush buffer into initial state */
     raop_buffer_flush(raop_rtp->buffer, -1);
+    raop_rtp->rtp_sync = 0;
+    raop_rtp->client_ntp_sync = 0;
+    raop_rtp->initial_sync = false;
 
     /* Mark thread as joined */
     MUTEX_LOCK(raop_rtp->run_mutex);
