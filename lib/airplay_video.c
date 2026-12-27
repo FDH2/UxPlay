@@ -80,6 +80,8 @@ typedef struct slice_s{
    all parsing below stays within the current line, and never exits or asserts on bad input */
 
 #define EXT_X_MEDIA "#EXT-X-MEDIA:"
+#define EXT_X_STREAM_INF "#EXT-X-STREAM-INF:"
+#define EXT_X_MAP "#EXT-X-MAP:"
 #define MAX_HLS_LANG_LEN 35
 
 typedef struct hls_attr_s {
@@ -1304,6 +1306,65 @@ char * get_media_uri_by_num(airplay_video_t *airplay_video, int num) {
         return  media_data_store[num].uri;
     }
     return NULL;
+}
+
+/* if the media playlist uri (as requested by the media player) is a video variant, not an audio or
+   subtitle rendition, return the attribute list of its #EXT-X-STREAM-INF tag in the master playlist
+   (not NUL-terminated, length *len), else NULL */
+const char *get_video_variant_attributes(airplay_video_t *airplay_video, const char *uri, size_t *len) {
+    if (!airplay_video->master_playlist) {
+        return NULL;
+    }
+    const char *prefix = airplay_video->local_uri_prefix;
+    size_t prefix_len = strlen(prefix);
+    size_t uri_len = strlen(uri);
+    size_t tag_len = strlen(EXT_X_STREAM_INF);
+    const char *attributes = NULL;
+    size_t attributes_len = 0;
+    const char *line = airplay_video->master_playlist;
+    while (*line) {
+        const char *nl = strchr(line, '\n');
+        const char *end = nl ? nl : line + strlen(line);
+        /* hlsdemux2 reads each line only up to its first CR (hls_master_playlist_new_from_data() in
+           gst-plugins-good's ext/adaptivedemux2/hls/m3u8.c), and so does this, for the log to show
+           what the media player parsed */
+        const char *cr = memchr(line, '\r', end - line);
+        if (cr) {
+            end = cr;
+        }
+        size_t line_len = end - line;
+        if (line_len >= tag_len && !memcmp(line, EXT_X_STREAM_INF, tag_len)) {
+            attributes = line + tag_len;
+            attributes_len = line_len - tag_len;
+        } else if (line_len && *line != '#') {
+            /* a URI line: its #EXT-X-STREAM-INF tag, if any, is the last one before it */
+            if (attributes && line_len == prefix_len + uri_len && !memcmp(line, prefix, prefix_len) &&
+                !memcmp(line + prefix_len, uri, uri_len)) {
+                *len = attributes_len;
+                return attributes;
+            }
+            attributes = NULL;
+        }
+        if (!nl) {
+            break;
+        }
+        line = nl + 1;
+    }
+    return NULL;
+}
+
+/* RFC 8216, section 3.3: "Each fMP4 Segment in a Media Playlist MUST have an EXT-X-MAP tag applied
+   to it."  Section 3.2: "Each Transport Stream Segment MUST contain a PAT and a PMT, or have an
+   EXT-X-MAP tag (Section 4.3.2.5) applied to it."  So the video segments of a media playlist
+   without an EXT-X-MAP tag are MPEG-TS, and those of one with it are fMP4 (or, rarely, MPEG-TS
+   whose PAT and PMT are in the EXT-X-MAP resource). */
+bool media_playlist_has_ext_x_map(const char *media_playlist) {
+    for (const char *p = strstr(media_playlist, EXT_X_MAP); p; p = strstr(p + 1, EXT_X_MAP)) {
+        if (p == media_playlist || p[-1] == '\n') {
+            return true;
+        }
+    }
+    return false;
 }
 
 int analyze_media_playlist(char *playlist, float *duration, bool *endlist) {
