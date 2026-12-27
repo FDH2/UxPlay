@@ -785,7 +785,11 @@ raop_handler_setup(raop_conn_t *conn,
     // For the response
     plist_t res_root_node = plist_new_dict();
 
-    if (PLIST_IS_DATA(req_eiv_node) && PLIST_IS_DATA(req_ekey_node)) {
+    /* -open: a sender without FairPlay sends "eiv" but no "ekey"; its AES key is
+     * derived from the pair-verify ECDH secret alone (see below) */
+    bool open_setup = raop->open_mode && PLIST_IS_DATA(req_eiv_node) && !req_ekey_node;
+
+    if (PLIST_IS_DATA(req_eiv_node) && (PLIST_IS_DATA(req_ekey_node) || open_setup)) {
         // The first SETUP call that initializes keys and timing
 
         logger_log(raop->logger, LOGGER_DEBUG, "SETUP 1");
@@ -856,17 +860,22 @@ raop_handler_setup(raop_conn_t *conn,
 
         char* ekey = NULL;
         uint64_t ekey_len = 0;
-        plist_get_data_val(req_ekey_node, &ekey, &ekey_len);
-        logger_log(raop->logger, LOGGER_DEBUG, "ekey_len = %llu", 16);
-        // ekey is 72 bytes, aeskey is 16 bytes
-        if (logger_debug) {
-            char *str = utils_data_to_string((unsigned char *) ekey, ekey_len, EKEY_SIZE);
-            logger_log(raop->logger, LOGGER_DEBUG, "72 byte ekey:\n%s", str);
-            free (str);
+        if (!open_setup) {
+            plist_get_data_val(req_ekey_node, &ekey, &ekey_len);
+            logger_log(raop->logger, LOGGER_DEBUG, "ekey_len = %llu", 16);
+            // ekey is 72 bytes, aeskey is 16 bytes
+            if (logger_debug) {
+                char *str = utils_data_to_string((unsigned char *) ekey, ekey_len, EKEY_SIZE);
+                logger_log(raop->logger, LOGGER_DEBUG, "72 byte ekey:\n%s", str);
+                free (str);
+            }
         }
-	
+
         int ret = -1;
-        if (eiv_len == AES_IV_SIZE && ekey_len == EKEY_SIZE) {
+        if (eiv_len == AES_IV_SIZE && open_setup) {
+            memcpy(aesiv, eiv, AES_IV_SIZE);
+            ret = 0;
+        } else if (eiv_len == AES_IV_SIZE && ekey_len == EKEY_SIZE) {
             memcpy(aesiv, eiv, AES_IV_SIZE);
             memcpy(eaeskey,ekey, EKEY_SIZE);
             ret = 0;
@@ -879,12 +888,40 @@ raop_handler_setup(raop_conn_t *conn,
             return;
         }
 
-        ret = fairplay_decrypt(conn->fairplay, (unsigned char*) eaeskey, aeskey);
-        logger_log(raop->logger, LOGGER_DEBUG, "fairplay_decrypt ret = %d", ret);
-        if (logger_debug) {
-            char *str = utils_data_to_string(aeskey, 16, 16);
-            logger_log(raop->logger, LOGGER_DEBUG, "16 byte aeskey (fairplay-decrypted from ekey):\n%s", str);
-            free(str);
+        if (open_setup) {
+            /* no FairPlay: aeskey = SHA-512("UxPlay-Open-Key" || ecdh_secret)[0..15];
+             * requires a completed pair-verify, whose ECDH secret only the two peers know */
+            const char *label = "UxPlay-Open-Key";
+            unsigned char ecdh_secret[X25519_KEY_SIZE];
+            unsigned char hash[64];
+            if (!pairing_session_is_verified(conn->session) ||
+                !pairing_get_ecdh_secret_key(conn->session, ecdh_secret)) {
+                logger_log(raop->logger, LOGGER_ERR, "SETUP 1: client without FairPlay (-open) did not complete pair-verify");
+                plist_free(req_root_node);
+                plist_free(res_root_node);
+                http_response_init(response, "RTSP/1.0", 400, "Bad Request");
+                return;
+            }
+            sha_ctx_t *ctx = sha_init();
+            sha_update(ctx, (const unsigned char *) label, strlen(label));
+            sha_update(ctx, ecdh_secret, X25519_KEY_SIZE);
+            sha_final(ctx, hash, NULL);
+            sha_destroy(ctx);
+            memcpy(aeskey, hash, AES_KEY_SIZE);
+            logger_log(raop->logger, LOGGER_INFO, "SETUP 1: client without FairPlay (-open), key from pair-verify");
+            if (logger_debug) {
+                char *str = utils_data_to_string(aeskey, 16, 16);
+                logger_log(raop->logger, LOGGER_DEBUG, "16 byte aeskey (from pair-verify ECDH secret):\n%s", str);
+                free(str);
+            }
+        } else {
+            ret = fairplay_decrypt(conn->fairplay, (unsigned char*) eaeskey, aeskey);
+            logger_log(raop->logger, LOGGER_DEBUG, "fairplay_decrypt ret = %d", ret);
+            if (logger_debug) {
+                char *str = utils_data_to_string(aeskey, 16, 16);
+                logger_log(raop->logger, LOGGER_DEBUG, "16 byte aeskey (fairplay-decrypted from ekey):\n%s", str);
+                free(str);
+            }
         }
 
         bool old_protocol = false;
@@ -896,7 +933,9 @@ raop_handler_setup(raop_conn_t *conn,
             if (strstr(user_agent, "AirMyPC")) old_protocol = true;   //AirMyPC/7200 still uses old protocol: unlikely to change (?)
 #endif
         }	
-        if  (old_protocol) {    /* some windows AirPlay-client emulators use old AirPlay 1 protocol with unhashed AES key */
+        if (open_setup) {
+            /* aeskey is final: already derived from the ECDH secret */
+        } else if  (old_protocol) {    /* some windows AirPlay-client emulators use old AirPlay 1 protocol with unhashed AES key */
             logger_log(raop->logger, LOGGER_INFO, "Client identifed as using old protocol (unhashed) AES audio key)");
         } else {
             unsigned char ecdh_secret[X25519_KEY_SIZE];

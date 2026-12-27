@@ -77,7 +77,10 @@ struct raop_s {
      /* for temporary storage of pin during pair-pin start */
     unsigned short pin;
     bool use_pin;
-  
+
+    /* -open: also accept senders without FairPlay (key from pair-verify only) */
+    bool open_mode;
+
      /* public key as string */
     char pk_str[2*ED25519_KEY_SIZE + 1];
 
@@ -642,6 +645,7 @@ raop_init(raop_callbacks_t *callbacks) {
     /* initialise stored pin */
     raop->pin = 0;
     raop->use_pin = false;
+    raop->open_mode = false;
 
     /* initialize switch for display of client's streaming data records */    
     raop->clientFPSdata = 0;
@@ -782,6 +786,8 @@ int raop_set_plist(raop_t *raop, const char *plist_item, const int value) {
         raop->use_pin = true;
     } else if (strcmp(plist_item, "hls") == 0) {
         raop->hls_support = (value > 0 ? true : false);
+    } else if (strcmp(plist_item, "open") == 0) {
+        raop->open_mode = (value > 0 ? true : false);
     } else {
         retval = -1;
     }	  

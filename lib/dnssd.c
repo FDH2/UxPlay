@@ -170,6 +170,11 @@ void dnssd_set_pk(dnssd_t *dnssd, char * pk_str) {
     dnssd->pk = pk_str;
 }
 
+void dnssd_set_open_mode(dnssd_t *dnssd, int enabled) {
+    assert(dnssd);
+    dnssd->open_mode = enabled ? 1 : 0;
+}
+
 void dnssd_set_airplay_features(dnssd_t *dnssd, int bit, int val) {
     uint32_t mask = 0;
     uint32_t *features = 0;

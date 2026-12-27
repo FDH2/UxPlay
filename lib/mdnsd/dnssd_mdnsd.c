@@ -165,7 +165,8 @@ static int dnssd_build_airplay_txt(dnssd_t *dnssd_public)
            mdnsd_txt_add(&dnssd->airplay_record, "pk", dnssd_public->pk) ||
            mdnsd_txt_add(&dnssd->airplay_record, "pi", AIRPLAY_PI) ||
            mdnsd_txt_add(&dnssd->airplay_record, "srcvers", AIRPLAY_SRCVERS) ||
-           mdnsd_txt_add(&dnssd->airplay_record, "vv", AIRPLAY_VV);
+           mdnsd_txt_add(&dnssd->airplay_record, "vv", AIRPLAY_VV) ||
+           (dnssd_public->open_mode && mdnsd_txt_add(&dnssd->airplay_record, "open", "1"));
 }
 
 static void dnssd_fill_airplay_service(dnssd_private_t *dnssd, mdnsd_service_t *service)

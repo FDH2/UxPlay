@@ -118,6 +118,14 @@ pairing_get_ecdh_secret_key(pairing_session_t *session, unsigned char ecdh_secre
     }
 }
 
+/* 1 if pair-verify completed (the client's signature was checked), else 0 */
+int
+pairing_session_is_verified(pairing_session_t *session)
+{
+    assert(session);
+    return session->status == STATUS_FINISHED;
+}
+
 pairing_session_t *
 pairing_session_init(pairing_t *pairing)
 {
