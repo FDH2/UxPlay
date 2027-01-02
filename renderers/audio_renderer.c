@@ -130,7 +130,7 @@ void audio_renderer_init(logger_t *render_logger, const char* audiosink, const b
     GError *error = NULL;
     GstCaps *caps = NULL;
     GstClock *clock = gst_system_clock_obtain();
-    g_object_set(clock, "clock-type", GST_CLOCK_TYPE_REALTIME, NULL);
+    g_object_set(clock, "clock-type", GST_CLOCK_TYPE_MONOTONIC, NULL);
 
     audio_rtp = (bool) strlen(artp_pipeline);
     if (audio_rtp) {

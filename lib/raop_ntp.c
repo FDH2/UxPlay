@@ -115,6 +115,12 @@ struct raop_ntp_s {
 #define WSA_CMSG_SPACE(len) (sizeof(struct cmsghdr) + (len))
 #endif
 static LARGE_INTEGER g_system_qpc_frequency =  {0};
+
+static uint64_t raop_ntp_qpc_to_ns(LONGLONG qpc_ticks, LONGLONG qpc_freq) {
+    uint64_t ticks = (uint64_t) qpc_ticks;
+    uint64_t freq = (uint64_t) qpc_freq;
+    return (ticks / freq) * SECOND_IN_NSECS + ((ticks % freq) * SECOND_IN_NSECS) / freq;
+}
 #endif
 
 // Helper to calculate signed difference between two Q32.32 time stamps
@@ -139,16 +145,14 @@ kernel_timestamp_session_t* kernel_timestamp_session_create(raop_ntp_t *raop_ntp
     session->raop_ntp = raop_ntp;
     session->sock_fd = sock_fd;
 #if defined(_WIN32)
+    if (g_system_qpc_frequency.QuadPart == 0) {
+        QueryPerformanceFrequency(&g_system_qpc_frequency);
+    }
     session->qpc_frequency = g_system_qpc_frequency.QuadPart;
     session ->pWSARecvMsg_ptr = NULL;
-    // Anchor this session's QPC baseline immediately at creation
-    LARGE_INTEGER qpc_start;
-    QueryPerformanceCounter(&qpc_start);
-    session->base_qpc_ticks = qpc_start.QuadPart; 
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    uint64_t windows_ticks = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    session->base_system_time_us = (windows_ticks - 116444736000000000ULL) / 10ULL;
+    // Anchor QPC frequency; timestamps use monotonic QPC directly to match GST_CLOCK_TYPE_MONOTONIC
+    session->base_qpc_ticks = 0;
+    session->base_system_time_us = 0;
 #if defined(SIO_TIMESTAMPING)  //UCRT64 only, not available on MINGW64
     {
 
@@ -240,21 +244,18 @@ ssize_t kernel_timestamp_session_recv(kernel_timestamp_session_t *session, char 
 
                 if (pWSARecvMsg((SOCKET)session->sock_fd, &wsa_msg, &bytes_received, NULL, NULL) != SOCKET_ERROR) {
                     LARGE_INTEGER qpc_now;
-                    int64_t default_elapsed_ticks;
                     PCMSGHDR cmsg;
                     ULONG interface_index = 0;
                     char adapter_name[IF_MAX_STRING_SIZE + 1] = {0};
 
                     QueryPerformanceCounter(&qpc_now);
-                    default_elapsed_ticks  = qpc_now.QuadPart - session->base_qpc_ticks;
-                    *recv_time_clock = (session->base_system_time_us + ((default_elapsed_ticks * 1000000LL) / session->qpc_frequency)) * USEC_IN_NSECS ;
+                    *recv_time_clock = raop_ntp_qpc_to_ns(qpc_now.QuadPart, session->qpc_frequency);
 
                     for (cmsg = WSA_CMSG_FIRSTHDR(&wsa_msg); cmsg != NULL; cmsg = WSA_CMSG_NXTHDR(&wsa_msg, cmsg)) {
                         if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMP) {
                             UINT64 packet_qpc_ticks = *(UINT64*) WSA_CMSG_DATA(cmsg);
-                            if (packet_qpc_ticks > (UINT64) session->base_qpc_ticks) {
-                                int64_t packet_elapsed_ticks = (int64_t) packet_qpc_ticks - session->base_qpc_ticks;
-                                *recv_time_kernel = (session->base_system_time_us + ((packet_elapsed_ticks * 1000000LL) / session->qpc_frequency)) * USEC_IN_NSECS;
+                            if (packet_qpc_ticks > 0) {
+                                *recv_time_kernel = raop_ntp_qpc_to_ns((LONGLONG) packet_qpc_ticks, session->qpc_frequency);
                             }
                         } else if (cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type== IP_PKTINFO) {
                             interface_index = ((IN_PKTINFO *) WSA_CMSG_DATA(cmsg))->ipi_ifindex;
@@ -331,15 +332,26 @@ ssize_t kernel_timestamp_session_recv(kernel_timestamp_session_t *session, char 
             return n;
         }
 
-        // immediate fallback time 
-        *recv_time_clock = raop_ntp_get_local_time();
+        // Sample CLOCK_REALTIME and monotonic clock together so POSIX SCM_TIMESTAMP
+        // (which is CLOCK_REALTIME) can be mapped into the monotonic clock domain.
+        struct timespec rt_ts;
+        clock_gettime(CLOCK_REALTIME, &rt_ts);
+        uint64_t mono_now = raop_ntp_get_local_time();
+        uint64_t rt_now = ((uint64_t) rt_ts.tv_nsec) + (uint64_t) rt_ts.tv_sec * SECOND_IN_NSECS;
+
+        // immediate fallback time
+        *recv_time_clock = mono_now;
 
         if (!(msg.msg_flags & MSG_CTRUNC)) {
             struct cmsghdr *cmsg;
             for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
                 if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_TIMESTAMP) {
                     struct timeval *tv_kernel = (struct timeval *)CMSG_DATA(cmsg);
-                    *recv_time_kernel = ((uint64_t)tv_kernel->tv_sec * SECOND_IN_NSECS) + (uint64_t)tv_kernel->tv_usec * USEC_IN_NSECS;
+                    uint64_t rt_pkt = ((uint64_t) tv_kernel->tv_sec * SECOND_IN_NSECS) + (uint64_t) tv_kernel->tv_usec * USEC_IN_NSECS;
+                    int64_t age = (int64_t) rt_now - (int64_t) rt_pkt;
+                    if (age > 0 && age < (int64_t) SECOND_IN_NSECS && mono_now >= (uint64_t) age) {
+                        *recv_time_kernel = mono_now - (uint64_t) age;
+                    }
                     break;
                 }
             }
@@ -481,7 +493,17 @@ raop_ntp_t *raop_ntp_init(logger_t *logger, raop_callbacks_t *callbacks, const c
 
     MUTEX_CREATE(raop_ntp->run_mutex);
     MUTEX_CREATE(raop_ntp->wait_mutex);
+#if !defined(_WIN32) && !defined(__APPLE__)
+    {
+        pthread_condattr_t attr;
+        pthread_condattr_init(&attr);
+        pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        pthread_cond_init(&raop_ntp->wait_cond, &attr);
+        pthread_condattr_destroy(&attr);
+    }
+#else
     COND_CREATE(raop_ntp->wait_cond);
+#endif
     MUTEX_CREATE(raop_ntp->sync_params_mutex);
     return raop_ntp;
 }
@@ -642,12 +664,12 @@ raop_ntp_thread(void *arg) {
             uint64_t localtime = raop_ntp_get_local_time();
 
             if (response_len < 32) {
-                char time[30];
-                ntp_timestamp_to_time(send_time, time, sizeof(time));
                 if (response_len < 0) {
-                    logger_log(raop_ntp->logger, LOGGER_DEBUG , "raop_ntp received timeout (request sent %s)", time);
+                    logger_log(raop_ntp->logger, LOGGER_DEBUG , "raop_ntp received timeout (request sent %8.6f s)",
+                               (double) send_time / SECOND_IN_NSECS);
                 } else {
-                    logger_log(raop_ntp->logger, LOGGER_ERR , "raop_ntp received truncated response (request sent %s, response_len %d < 32)", time, response_len);
+                    logger_log(raop_ntp->logger, LOGGER_ERR , "raop_ntp received truncated response (request sent %8.6f s, response_len %d < 32)",
+                               (double) send_time / SECOND_IN_NSECS, response_len);
                 }
             } else {
                 // The iOS client device sends its time in  seconds relative to an arbitrary Epoch (the last boot).
@@ -839,7 +861,21 @@ raop_ntp_thread(void *arg) {
 
         struct timespec wait_time;
         MUTEX_LOCK(raop_ntp->wait_mutex);
+#if defined(__APPLE__)
+        if (ntpcount > (int) NTP_BURST_LIMIT) {
+            wait_time.tv_sec = 3;
+            wait_time.tv_nsec = 0;
+        } else {
+            wait_time.tv_sec = 0;
+            wait_time.tv_nsec = 250000000;
+        }
+        pthread_cond_timedwait_relative_np(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
+#else
+#ifdef _WIN32
         clock_gettime(CLOCK_REALTIME, &wait_time);
+#else
+        clock_gettime(CLOCK_MONOTONIC, &wait_time);
+#endif
         if (ntpcount > (int) NTP_BURST_LIMIT) {
             wait_time.tv_sec += 3;               // Sleep for 3 seconds
         } else {
@@ -850,6 +886,7 @@ raop_ntp_thread(void *arg) {
             }
         }
         pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
+#endif
         MUTEX_UNLOCK(raop_ntp->wait_mutex);
         ntpcount = ntpcount > NTP_BURST_LIMIT ? NTP_BURST_LIMIT : ntpcount;
     }
@@ -968,13 +1005,26 @@ uint64_t raop_ntp_timestamp_to_nano_seconds(raop_ntp_t *raop_ntp, uint64_t times
     return (seconds * SECOND_IN_NSECS) + ((fraction * SECOND_IN_NSECS) >> 32);
 }
 /**
- * Returns the current time in nano seconds according to the local wall clock.
- * The system Unix time is used as the local wall clock.
+ * Returns the current time in nano seconds according to the local monotonic clock
+ * (immune to wall-clock NTP steps, matching GStreamer's GST_CLOCK_TYPE_MONOTONIC).
  */
 uint64_t raop_ntp_get_local_time() {
+#ifdef _WIN32
+    if (g_system_qpc_frequency.QuadPart == 0) {
+        QueryPerformanceFrequency(&g_system_qpc_frequency);
+    }
+    LARGE_INTEGER qpc_now;
+    QueryPerformanceCounter(&qpc_now);
+    return raop_ntp_qpc_to_ns(qpc_now.QuadPart, g_system_qpc_frequency.QuadPart);
+#else
     struct timespec time;
-    clock_gettime(CLOCK_REALTIME, &time);
+#if defined(__APPLE__) && defined(CLOCK_UPTIME_RAW)
+    clock_gettime(CLOCK_UPTIME_RAW, &time);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &time);
+#endif
     return ((uint64_t) time.tv_nsec) + (uint64_t) time.tv_sec * SECOND_IN_NSECS;
+#endif
 }
 
 /**
