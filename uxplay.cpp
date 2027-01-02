@@ -182,6 +182,7 @@ static double db_low = -30.0;
 static double db_high = 0.0;
 static bool taper_volume = false;
 static double initial_volume = 0.0;
+static bool stdin_volume = false;
 static double current_volume = 0.0;
 static bool h265_support = false;
 static int n_video_renderers = 0;
@@ -1137,6 +1138,7 @@ static void print_info (char *name) {
     printf("          optional: set maximum to h dB (+ or -) default: -30.0:0.0 dB\n");
     printf("-taper    Use a \"tapered\" AirPlay volume-control profile\n");
     printf("-vol <v>  Set initial audio-streaming volume: range [mute=0.0:1.0=full]\n"); 
+    printf("-volstdin Also set the volume from lines \"vol <v>\" read from stdin\n");
     printf("-s wxh[@r]Request to client for video display resolution [refresh_rate]\n"); 
     printf("          default 1920x1080[@60] (or 3840x2160[@60] with -h265 option)\n");
     printf("-o        Set display \"overscanned\" mode on (not usually needed)\n");
@@ -2228,6 +2230,8 @@ static void parse_arguments (int argc, char *argv[]) {
                 exit(1);
             }
             i++;
+        } else if (arg == "-volstdin") {
+            stdin_volume = true;
         } else if (arg == "-hls") {
             hls_support = true;
             if (i < argc - 1 && *argv[i+1] != '-') {
@@ -2970,6 +2974,28 @@ extern "C" void audio_set_volume (void *cls, float volume) {
     audio_renderer_set_volume(gst_volume);
     video_renderer_hls_set_volume(gst_volume);
     LOGI("AirPlay volume %.1f dB (slider %.0f%%): GStreamer volume %.3f", (double) volume, 100.0 * frac, gst_volume);
+}
+
+/* option -volstdin: a front-end (GUI) can set the volume by writing lines "vol <v>" to stdin,
+ * with v in the same range [0.0:1.0] as option -vol. */
+static gboolean stdin_volume_callback (gpointer data) {
+    float *volume = (float *) data;
+    audio_set_volume(NULL, *volume);
+    g_free(volume);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer stdin_volume_thread (gpointer data) {
+    char line[128];
+    while (fgets(line, sizeof(line), stdin)) {
+        double frac;
+        if (sscanf(line, "vol %lf", &frac) == 1 && frac >= 0.0 && frac <= 1.0) {
+            float *volume = g_new(float, 1);
+            *volume = (frac == 0.0) ? -144.0f : (float) (-30.0 + 30.0 * frac);
+            g_idle_add(stdin_volume_callback, volume);   /* apply it in the main loop */
+        }
+    }
+    return NULL;
 }
 
 extern "C" void audio_get_format (void *cls, unsigned char *ct, unsigned short *spf, bool *usingScreen, bool *isMedia, uint64_t *audioFormat) {
@@ -3815,6 +3841,10 @@ int main (int argc, char *argv[]) {
     reconnect:
     compression_type = 0;
     close_window = new_window_closing_behavior;
+    if (stdin_volume && use_audio) {
+        g_thread_unref(g_thread_new("stdin_volume", stdin_volume_thread, NULL));
+    }
+
     main_loop();
     if (relaunch_video) {
         if (reset_httpd) {

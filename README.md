@@ -1389,6 +1389,11 @@ the "untapered" volume if it is louder.)
 **-vol *v*** Sets initial audio-streaming volume (on client): range is [0:1],
 with 0.0 = mute, 1.0 = full volume (*v* is a decimal number).
 
+**-volstdin** Allows the audio-streaming volume to be changed while UxPlay is running, by writing
+lines "`vol v`" to its standard input, with *v* in the same range [0:1] as for `-vol`.
+This is intended for use by a GUI front-end that runs UxPlay as a child process.  The volume
+slider on the client is not changed.
+
 **-s wxh** e.g. -s 1920x1080 (= "1080p"), the default width and height
 resolutions in pixels for h264 video. (The default becomes 3840x2160 (=
 "4K") when the -h265 option is used.) This is just a request made to the
