@@ -21,6 +21,8 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>
+#include <stdint.h>
+#include <time.h>
 
 #include "httpd.h"
 #include "netutils.h"
@@ -28,6 +30,18 @@
 #include "compat.h"
 #include "logger.h"
 #include "utils.h"
+
+static uint64_t
+httpd_monotonic_seconds(void)
+{
+#ifdef _WIN32
+    return GetTickCount64() / 1000ULL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec;
+#endif
+}
 
 static const char *typename[] = {
     [CONNECTION_TYPE_UNKNOWN] = "Unknown",
@@ -44,7 +58,7 @@ struct http_connection_s {
     connection_type_t type;
     http_request_t *request;
     int pending_remove;
-    time_t last_active;
+    uint64_t last_active;
 };
 typedef struct http_connection_s http_connection_t;
 
@@ -180,7 +194,7 @@ httpd_init(logger_t *logger, httpd_callbacks_t *callbacks, int nohold)
         httpd->connections[i].type = CONNECTION_TYPE_UNKNOWN;
         httpd->connections[i].request = NULL;
         httpd->connections[i].pending_remove = 0;
-        httpd->connections[i].last_active = time(NULL);
+        httpd->connections[i].last_active = httpd_monotonic_seconds();
     }
 
     /* Use the logger provided */
@@ -277,7 +291,7 @@ httpd_add_connection(httpd_t *httpd, int fd, unsigned char *local, int local_len
     httpd->connections[i].user_data = user_data;
     httpd->connections[i].pending_remove = 0;
     httpd->connections[i].type = CONNECTION_TYPE_UNKNOWN;   //should not be necessary ...
-    httpd->connections[i].last_active = time(NULL);
+    httpd->connections[i].last_active = httpd_monotonic_seconds();
     return 0;
 }
 
@@ -375,7 +389,7 @@ httpd_thread(void *arg)
         struct timeval tv;
         int nfds = 0;
         int nfds_set = 0;
-        time_t now = time(NULL);
+        uint64_t now = httpd_monotonic_seconds();
 
         MUTEX_LOCK(httpd->run_mutex);
         if (!httpd->running) {
@@ -414,7 +428,7 @@ httpd_thread(void *arg)
                 httpd_remove_connection(httpd, connection, 0);
                 continue;
             }
-            if (now - connection->last_active > timeout_limit) {
+            if (now >= connection->last_active && (now - connection->last_active) > (uint64_t) timeout_limit) {
                 logger_log(httpd->logger, LOGGER_WARNING,
                            "httpd closing dead connection on socket %d after timeout_limit = %d seconds of inactivity",
                             connection->socket_fd, timeout_limit);
@@ -510,7 +524,7 @@ httpd_thread(void *arg)
                     continue;
                 }
             } else {
-                connection->last_active = time(NULL);
+                connection->last_active = httpd_monotonic_seconds();
                 recv_datalen = ret;
             }
             if (connection->type == CONNECTION_TYPE_EVENT) {
